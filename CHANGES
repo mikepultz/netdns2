@@ -209,6 +209,9 @@ v2.0.9
 * bugfix: Data.php encode_rfc1035() advanced the packet offset only while names were being stored for
   compression, so names written after offset 0x4000, or with compression off, left later offsets wrong.
 * bugfix: RR/SOA.php checks that its five 32-bit fields fit inside the record, not just inside the packet.
+* bugfix: Cache/File.php took the cache file's size from filesize(), which PHP can answer from its stat cache;
+  a File cache reopened in the same process after a write (seen on PHP 8.1 and 8.2) read the file as empty
+  and missed every entry. The size now comes only from fstat() on the open file.
 * bugfix: RR::fromString() refuses bad input it used to accept: an IPSECKEY gateway type 0 without the "."
   placeholder, an L32 locator part over 255, a WKS protocol over 255, an NSEC3/NSEC3PARAM salt that isn't
   hex (or longer than 255 octets), an NSEC3 hash over 255 octets, and a domain name that isn't valid UTF-8.

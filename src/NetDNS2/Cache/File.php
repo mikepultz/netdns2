@@ -61,15 +61,6 @@ final class File extends \NetDNS2\Cache
             }
 
             //
-            // check the file size
-            //
-            $file_size = filesize($this->m_options['file']);
-            if ( ($file_size === false) || ($file_size <= 0) )
-            {
-                return;
-            }
-
-            //
             // open the file for reading
             //
             $fp = @fopen($this->m_options['file'], 'r');
@@ -77,6 +68,8 @@ final class File extends \NetDNS2\Cache
             {
                 //
                 // only read a file that this user owns and that nobody else can write to; the size is taken from the same descriptor
+                // with fstat(), not filesize(): filesize() can answer from PHP's stat cache, which still holds the size from before
+                // this process last wrote the file, so a cache reopened in the same process would read as empty
                 //
                 $file_size = $this->trustedSize($fp);
                 if ($file_size <= 0)
