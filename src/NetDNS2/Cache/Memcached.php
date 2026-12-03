@@ -72,9 +72,17 @@ final class Memcached extends \NetDNS2\Cache
         try
         {
             $res = $this->m_cache->get($_key);
-            if ($res !== false)
+            if (is_string($res) == true)
             {
-                return $res;
+                //
+                // decode with a restricted class allow-list so a malicious cache value
+                // cannot instantiate arbitrary objects (PHP object injection)
+                //
+                $obj = @unserialize($res, [ 'allowed_classes' => \NetDNS2\Cache::allowedCacheClasses() ]);
+                if ($obj instanceof \NetDNS2\Packet\Response)
+                {
+                    return $obj;
+                }
             }
 
         } catch(\MemcachedException $e)
@@ -94,9 +102,30 @@ final class Memcached extends \NetDNS2\Cache
         // find the TTL
         //
         $ttl = $this->calculate_ttl($_data);
+
+        //
+        // a TTL of zero (or less) means "do not cache" per RFC; with memcached a zero
+        // expiry means "store forever", so we must skip it rather than pass it through.
+        //
+        if ($ttl <= 0)
+        {
+            return;
+        }
+
+        //
+        // memcached reads an expiry over 30 days as an absolute Unix time, which for a TTL is long past, so the entry
+        // would expire at once; keep it within 30 days
+        //
+        $ttl = min($ttl, 2592000);
+
         try
         {
-            $this->m_cache->set($_key, $_data, $ttl);
+            //
+            // store an explicit serialize() string (decoded on get() under a restricted
+            // allowed_classes list) rather than letting the extension serialize the object
+            // and unserialize() it later with no class restriction
+            //
+            $this->m_cache->set($_key, serialize($_data), $ttl);
 
         } catch(\MemcachedException $e)
         {

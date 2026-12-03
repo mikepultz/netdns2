@@ -2,6 +2,225 @@
 NetDNS2 - PHP DNS Resolver and Updater
 ======================================
 
+v2.0.9
+------
+* added optional CNAME chasing to the Resolver (the 'cname_chase' option): when enabled, if the answer
+  contains a CNAME (chain) for the queried name but not the requested type, the resolver re-queries the
+  canonical name and merges the result. Off by default; bounded against CNAME loops.
+* added \NetDNS2\DNSSEC\Validator::state(), returning a \NetDNS2\ENUM\DNSSEC\State (SECURE / INSECURE /
+  BOGUS / INDETERMINATE) instead of throwing - a richer alternative to validate().
+* added DNS-over-HTTPS GET support (the 'doh_method' option, 'POST' default or 'GET'); for GET the wire
+  query is base64url-encoded into the ?dns= parameter per RFC 8484.
+* added EDNS(0) automatic query padding (the 'auto_padding' option, RFC 8467): when sending over an
+  encrypted transport (DoT/DoH), queries are padded to a 128-octet block boundary using the EDNS Padding
+  option.
+* security: guarded the offset passed to unpack() in Question.php, RR/SOA.php, RR/NSEC3.php and Data/IPv6.php;
+  a truncated packet could previously push the offset past the buffer and raise an uncaught ValueError
+  (a crash on malformed input) rather than a catchable \NetDNS2\Exception. Found via fuzz testing.
+* \NetDNS2\Resolver is no longer declared final, so it can be subclassed to override the protected
+  sendPacket() seam with canned responses for testing/mocking (issue #166).
+* added the WALLET resource record type (IANA RRTYPE 262, public cryptocurrency wallet address); the wire
+  format is identical to TXT per the IANA registration, so it extends RR/TXT.
+* DNSSEC/Validator.php now treats an NSEC/NSEC3 whose type bitmap contains the NXNAME pseudo-type (RFC 9824,
+  IANA RRTYPE 128, Compact Denial of Existence) as proof that the name does not exist (denying any queried
+  type).
+* added the RFC 8945 truncated TSIG HMAC variants hmac-sha256-128, hmac-sha384-192 and hmac-sha512-256
+  (the MAC is the leftmost N octets of the full HMAC) to RR/TSIG.php.
+* security: DNSSEC/Validator.php verifyRRSIG() now requires the RRSIG signer's name to cover the RRset
+  owner (RFC 4035 5.3.1); previously any zone that chained to a trust anchor could sign records for an
+  unrelated owner name and have them accepted as validated (cross-zone forgery).
+* security: DNSSEC/Validator.php now authenticates negative/empty responses (NXDOMAIN and NODATA) using the
+  authority-section NSEC/NSEC3 records: NSEC NODATA/NXDOMAIN with wildcard proof, and NSEC3 (RFC 5155) NODATA,
+  closest-encloser NXDOMAIN, wildcard NODATA, and opt-out. Parent-side delegation records (NS bit set, SOA
+  bit clear) are rejected as a NODATA proof for any type other than DS (RFC 6840 §4.3). Each NSEC/NSEC3 RRset
+  is RRSIG-validated to the trust anchor first, and the validator fails closed when no complete proof is
+  present, so a forged or stripped negative answer is never reported as secure.
+* security: DNSSEC/Validator.php now applies the RFC 4034 §6.2 canonical down-casing (per RFC 6840 §5.1, only
+  for the fixed type list) to domain names embedded in RDATA when forming the signed data, and reconstructs
+  the "*.<closest encloser>" owner for wildcard-expanded answers (RFC 4035 §5.3.2) - fixing false-bogus
+  results for zones that serve mixed-case names or wildcard records. Wildcard-expanded answers now also
+  require an NSEC/NSEC3 no-closer-match proof, and the RRSIG labels field is range-checked.
+* security: DNSSEC/Validator.php now derives the DS-signing parent zone from the RRSIG signer name (fixing
+  false-bogus results for non-immediate zone cuts such as reverse trees under ip6.arpa), tries all covering
+  DS RRSIG candidates, and tolerates KSK rollovers - while requiring the DS signer to cover the DS owner
+  (issue #187).
+* security: DNSSEC/Validator.php now refuses RSAMD5 (algorithm 1) for validation per RFC 8624 rather than
+  treating such signatures as valid.
+* security: Data.php _decode() is now iterative with a bounded compression-pointer follow count and enforces
+  the RFC 1035 255-octet name limit, preventing a crafted pointer chain from exhausting the PHP stack (DoS).
+  A pointer loop (including one back to the name's own start) or more than 128 pointers is now a parse
+  error, instead of returning the name cut short.
+* security: Cache/Redis.php and Cache/Memcached.php no longer use the native PHP object serializer; cached
+  responses are decoded with a restricted unserialize() allowed_classes list, preventing PHP object
+  injection from a poisoned or shared cache backend. A corrupt cache value is a miss and no longer raises a
+  PHP warning (all cache backends). Entries written by v2.0.8 (and any written with a
+  Memcached or Redis serializer set in 'options') read as cache misses until they expire.
+* security: Socket.php TCP/DoT read loops now detect a stream timeout (empty read) and abort instead of
+  spinning forever when a peer sends a partial message and then stalls (DoS).
+* security: Client.php now matches the response question section against the request (RFC 5452) and rotates
+  the UDP source port per query unless a fixed local port is configured.
+* security: Client.php DoH requests are HTTPS only and set CURLOPT_SSL_VERIFYPEER/VERIFYHOST explicitly
+  (overridable via tls_context for self-signed testing, issue #184); host name checking follows only
+  tls_context 'verify_peer_name', so turning off 'verify_peer' no longer turns it off too. Redirects are followed (at most 5) only
+  to the same host and port; bodies are capped at 65535 octets.
+* security: Cache/File.php refuses to read or write through a symlink and sets the cache file to mode 0600
+  on every write, existing files included; Cache/Shm.php creates its shared segment mode 0600 (was 0644).
+  Upgrade note: processes running as different users can no longer share one cache file or segment.
+* security: Cache.php now clamps the cache TTL to a sane maximum (default one year, 'max_ttl' option), and
+  Cache/Redis.php / Cache/Memcached.php no longer cache records with a TTL of zero or less. 'ttl_override'
+  is converted to an integer and clamped the same way. Cache/Memcached.php caps the expiry at 30 days, since
+  Memcached reads a longer one as an absolute time.
+* security: Updater.php and Notifier.php checkName() now require the name to equal the zone or be a
+  subdomain on a label boundary; previously a name that merely ended with the zone string (e.g.
+  "notexample.com" for zone "example.com") was incorrectly accepted into the UPDATE/NOTIFY section. The
+  comparison ignores case and a trailing period on either name.
+* bugfix: RR/EUI48.php and RR/EUI64.php rrSet() now bail cleanly on a truncated record instead of throwing
+  an uncaught ValueError out of vsprintf(); a record must be exactly 6 or 8 octets, and the text form exactly
+  two hex digits per part.
+* bugfix: RR/LOC.php precision_a_to_n() bounded the exponent loop so an oversized size/precision token in a
+  zone-file line can no longer spin forever (local-input hang). Sizes are now encoded as RFC 1876 appendix A
+  does (centimetres, mantissa and exponent each 0 to 9, clamped at 9e9 cm), and the text form refuses an
+  out-of-range latitude, longitude, minutes, seconds or altitude. A LOC at 0 degrees prints as N and E
+  (it printed S and W).
+* bugfix: Resolver.php now includes the query CLASS in the cache key, so IN/CH/HS queries for the same
+  name and type no longer collide in the cache.
+* bugfix: RR/L32.php rrGet() now advances the packet offset only after validating the locator, so a
+  malformed locator value can't desync the packet offset.
+* bugfix: RR/APL.php rrFromString() address-family character class was [1|2] (which also matched a literal
+  "|"); corrected to [12].
+* bugfix: RR/IPSECKEY.php rrFromString() did not consume the "." gateway placeholder for gateway type 0
+  (no gateway), so the placeholder was taken as the public key and the real key was silently dropped -
+  which is the first example given in RFC 4025 §3.1. Records read off the wire were unaffected; only the
+  zone-file / RR::fromString() path lost the key. rrToString() also no longer emits a trailing space when
+  the algorithm is 0 (no key), so those records round-trip cleanly.
+* Socket.php now reports the actual TLS failure on a failed DoT connect (issue #182), such as
+  "certificate verify failed", taken from the warnings stream_socket_client() raises, instead of a generic
+  socket error.
+* added \NetDNS2\Packet\Response::$remote_server, holding the address the response actually came from -
+  the peer address of the socket it was read off, or the endpoint cURL connected to for DoH (issue #183).
+  $answer_from is unchanged and still holds the configured name server value, so existing code that reads
+  it keeps working; use $remote_server when you need the address that actually answered (they differ when
+  answer_from is a hostname or a DoH URL, or with DNS redirection / a transparent proxy).
+* bugfix: Client.php no longer emits a dangling colon in the DoH error message when the request fails with
+  an HTTP status but no cURL error text (issue #185).
+* bugfix: Client.php now discards responses whose header id doesn't match the request it just sent, and
+  keeps reading until one matches or the timeout is spent (RFC 5452 §9.1, RFC 7766 §7). Sockets are cached
+  and reused, and the receive queue is FIFO, so a single stray message - a duplicate, or a late answer to a
+  request that already timed out - would be handed to the next request, leaving every subsequent request
+  reading the previous request's answer and permanently breaking the resolver instance (issue #189). When
+  no matching response arrives in time, the error is INT_FAILED_SOCKET. This
+  applies to UDP, to TCP/DoT, and to the first message of an AXFR; the continuation messages of a transfer
+  already in progress are read as before.
+* security: Client.php sendDOHRequest() now verifies that the DoH response answers the request that was
+  sent, by matching the header id. HTTPS authenticates the endpoint, not that the body it returned answers
+  the question that was asked, so a misbehaving or compromised DoH endpoint (or anything able to substitute
+  the response body) could previously have its answer to an unrelated query accepted. Each transport now
+  matches the id as it reads the response, so the check that used to sit in sendPacket() was removed.
+* security: DNSSEC/Validator.php hardening:
+  - the answer must follow the CNAME chain from the question name and end in the question type; a response
+    with no question is BOGUS.
+  - DS, DNSKEY and their RRSIGs are used only when owned by the zone being validated; the DS signer must be a
+    strict ancestor.
+  - NSEC/NSEC3 denial records must belong to the signer zone of the proven name; delegation and DNAME owners
+    no longer prove names below them; denial RRSIG label counts must match the owner.
+  - state() returns INSECURE only when the unsigned delegation is proven by a DS walk from the trust anchor;
+    otherwise BOGUS (NSEC3 opt-out included).
+  - every DS RRSIG has its validity period checked; chain walks are depth-limited, memoised, and capped at
+    64 DNSKEY/DS queries and 8 RRSIG candidates per RRset.
+  - signed data uses the RDATA as received for types outside the RFC 4034 §6.2 list, so altered encodings
+    no longer verify; owner and signer names are built from the received labels.
+  - validated TTLs are lowered to the RRSIG Original TTL; key caches are cleared on each validate() call.
+  - bad ED25519 lengths and unexpected errors in algorithm code give BOGUS instead of an exception.
+  - bugfix: ECDSA signatures whose r or s starts with a zero octet were rejected as BOGUS.
+  - a zone signed only with algorithms the validator can't check (ED448, GOST, private) is INSECURE when a
+    validated DS RRset lists no supported algorithm and digest (RFC 4035 §5.2, RFC 6840 §5.2), and BOGUS
+    otherwise; an RRset whose RRSIGs all use unsupported algorithms is treated as unsigned.
+  - DNSKEY and DS RRsets are verified over every member as received, including members with unknown
+    algorithms, so such a member no longer makes a valid set BOGUS.
+  - trust anchors are kept per zone: an anchor for a zone below the root (addTrustAnchor()) ends the chain at
+    that zone, and a zone with anchors that don't match its key is BOGUS.
+  - an answer at a literal wildcard owner ("*.example") is no longer taken as a wildcard expansion; RFC 4034
+    §3.1.3 leaves the "*" label out of the RRSIG labels count.
+  - zone ancestry is compared label by label, so a label holding an escaped period ("a\.example.com") is not
+    placed in the zone its text ends with.
+* validate() only validates the answer section (and a negative answer's NSEC/NSEC3 proof); the authority
+  and additional sections are left as received.
+* security: TSIG responses are verified (exactly one TSIG, last in the additional section, non-empty MAC)
+  before the rcode is acted on, and the MAC is computed over the received bytes, so signed responses that
+  encode names differently from this library now verify.
+* security: bounds checks before every read in RR::set()/parse(), each RR type's fixed part, TSIG, TKEY, SVCB,
+  APL, WKS, BitMap, and every EDNS option; a malformed record now fails parsing instead of raising a warning
+  or an \Error.
+* security: messages over 65535 octets, RDATA over 65535, character-strings over 255, and names with empty
+  labels or over 255 octets are refused before sending.
+* security: domain names and strings use RFC 1035 §5.1 escapes (\., \\, \DDD) in text form, so a name read
+  off the wire encodes back to the same octets, and quotes and control characters in network data can't
+  change a record's text form. RR::fromString() keeps quoted strings whole. A CAA tag that isn't letters and
+  digits is printed quoted.
+* security: resolver cache keys include the name servers, port, transport, recurse/DNSSEC/CD flags, the
+  cname_chase and strict_query_mode settings, and the TSIG/SIG(0) identity; a cache hit must match the question; expired entries are dropped; negative answers
+  are cached for the SOA minimum, and not at all without an SOA.
+* security: Cache/File.php only trusts a regular, single-link file owned by the current user and not
+  group/other writable; malformed cache entries are treated as a miss; the cache stays within 'size' by
+  evicting the oldest entries, and an entry over half the cache size is not stored.
+* security: the autoloaders only load NetDNS2\ classes, from the library directory.
+* security: AXFR has a total timeout ('axfr_timeout', 300s) and record cap ('axfr_max_records', 1,000,000);
+  continuation messages must carry the transfer's id.
+* security: Socket.php reads use one deadline for the whole message; short TCP/DoT frames are refused; a
+  cached stream socket is only reused when its TLS settings match; the UDP source port also rotates after
+  a failed exchange.
+* bugfix: UDP replies are read one whole datagram at a time; a reply larger than the read size left the
+  rest buffered and returned it as the next message.
+* bugfix: a NOERROR answer to a query must carry the question section.
+* bugfix: an OPT record with more than one EDNS option now parses every option (the new 'options' property
+  and allOptions()), and re-encodes them in order; an unknown option stays a generic OPT.
+* bugfix: Updater.php and Notifier.php sign a copy of the packet, and clear the queued records only after a
+  successful send, so a failed request can be retried.
+* bugfix: Socket.php no longer raises the PHP 8.5 chr() deprecation when sending a TCP message over 255
+  octets (issue #190).
+* bugfix: RR::get() counts the fixed RR header before encoding RDATA, so compressed names inside RDATA
+  point at the right offsets; TKEY rrGet() encodes the error field (it wrote 0).
+* added RFC 3597 support for record types this library has no class for: they parse into a generic
+  RR\UNKNOWN record (instead of failing the whole response), print as "TYPE61440 \# 4 0A000001", read back
+  from that text, and re-encode to the same octets. Type::labelOf() and Type::valueOf() convert between
+  type numbers and TYPEnnn names, and "TYPE1" is accepted for a type that has a name.
+* queries accept TYPEnnn type names (query('example.com', 'TYPE61440'), EDNS::multiple_qtypes()), and a
+  response whose question is such a type parses. Question keeps the type number: new setType(),
+  typeValue() and typeLabel() methods; the response match, cache key and strict_query_mode compare numbers.
+* a known record holding an unknown algorithm or digest value (DNSKEY, DS and others) is kept as
+  RR\UNKNOWN with its octets intact instead of failing the response; a malformed record still fails.
+* an unknown EDNS option code or SVCB key no longer fails the response: both are kept in generic form
+  (an unnamed SVCB key as keyNNNNN) and re-encode unchanged.
+* added EDNS option codes 20 to 26: MQTYPE-QUERY and MQTYPE-RESPONSE (RFC 10029, new RR/OPT/MQTYPE.php),
+  the DNS filtering text options EDE-TEXT-LANG, FILTER-CONTACT, FILTER-ORG and FILTER-DB
+  (draft-muks-dns-filtering), and SDE (structured DNS errors); with EDNS::multiple_qtypes() and
+  EDNS::structured_error() helpers.
+* added Extended DNS Error codes 31 to 35 and the IANA names for codes 0 to 35. Visible change: EDE text
+  output now includes the name, for example "EDE 2 33 (Negative Trust Anchor)".
+* added the SVCB/HTTPS "docpath" (RFC 9953) and "pvd" keys.
+* added DNSSEC algorithm MLDSA44 (18, draft-westerbaan-dnssec-mldsa); DNSSEC/Validator.php verifies it
+  when OpenSSL supports ML-DSA (3.5 or later). Updated the RSASHA1 and GOST comments to the current IANA
+  status.
+* bugfix: a TSIG or SIG(0) is now always the last record in the additional section (RFC 8945 §5.1, RFC 2931
+  §3.1); it was placed before the OPT record that DNSSEC or EDNS options add, and auto-padding now inserts
+  its OPT record before it.
+* bugfix: DoH GET queries carry id 0 (RFC 8484 §4.1) so they can be cached by HTTP caches; queries signed
+  with TSIG or SIG(0) keep their id.
+* bugfix: Data.php encode_rfc1035() advanced the packet offset only while names were being stored for
+  compression, so names written after offset 0x4000, or with compression off, left later offsets wrong.
+* bugfix: RR/SOA.php checks that its five 32-bit fields fit inside the record, not just inside the packet.
+* bugfix: RR::fromString() refuses bad input it used to accept: an IPSECKEY gateway type 0 without the "."
+  placeholder, an L32 locator part over 255, a WKS protocol over 255, an NSEC3/NSEC3PARAM salt that isn't
+  hex (or longer than 255 octets), an NSEC3 hash over 255 octets, and a domain name that isn't valid UTF-8.
+* documented that strict_query_mode takes precedence over cname_chase: with both on, no chase happens.
+* documented that a DS or DNSKEY lookup failing during DNSSEC validation (timeout, SERVFAIL) gives BOGUS
+  from state(), and how validate()'s exception tells it apart from a bad signature.
+* the parser fuzz test now fails on any PHP warning, and covers TSIG, EUI48/64, LOC, NSEC3, IPSECKEY, APL,
+  WKS, unknown types, new SVCB keys and EDNS options; new tests for unknown types, the registry additions,
+  the ML-DSA test vector, unsupported-algorithm and non-root-anchor DNSSEC chains, and the cache TTL clamp.
+* CI pins each GitHub action to a commit, sets read-only permissions, pins PHPStan to 2.3.7, and adds
+  PHP 8.6 to the PHPUnit matrix.
+
 v2.0.8
 ------
 * added new \NetDNS2\DNSSEC\Validator class for client-side DNSSEC signature validation; supports

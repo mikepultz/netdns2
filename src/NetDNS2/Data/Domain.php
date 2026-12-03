@@ -18,6 +18,15 @@ namespace NetDNS2\Data;
 final class Domain extends \NetDNS2\Data
 {
     /**
+     * the labels exactly as received, kept only when splitting the stored value would not give them back
+     * (a copy whose stored value was IDNA-decoded); null otherwise, so names that encode the same still
+     * compare equal
+     *
+     * @var list<string>|null
+     */
+    protected ?array $m_labels = null;
+
+    /**
       * encode the stored value and return it
       *
       * @throws \NetDNS2\Exception
@@ -49,6 +58,37 @@ final class Domain extends \NetDNS2\Data
       */
     protected function decode(string $_rdata, int &$_offset): void
     {
-        $this->m_value = implode('.', $this->_decode($_rdata, $_offset));
+        //
+        // the text form escapes each label (RFC 1035 section 5.1), so a label holding a period or a backslash splits back
+        // into the same wire labels when it is encoded again
+        //
+        $this->m_value = implode('.', array_map([ self::class, 'escapeLabel' ], $this->_decode($_rdata, $_offset)));
+    }
+
+    /**
+     * the labels of the name, ASCII lower-cased (RFC 4034 section 6.2): the wire labels when the name was
+     * decoded from a packet, otherwise the stored text (IDNA-converted once at construction) split on '.'
+     *
+     * @return list<string>
+     */
+    public function wireLabels(): array
+    {
+        if (is_null($this->m_labels) == false)
+        {
+            $labels = $this->m_labels;
+
+        } elseif ($this->m_value === '')
+        {
+            return [];
+
+        } else
+        {
+            $labels = self::splitName($this->m_value);
+        }
+
+        return array_map(function(string $_label): string
+        {
+            return strtr($_label, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz');
+        }, $labels);
     }
 }

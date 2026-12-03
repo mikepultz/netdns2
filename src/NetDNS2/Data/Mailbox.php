@@ -56,7 +56,7 @@ final class Mailbox extends \NetDNS2\Data
       */
     protected function decode(string $_rdata, int &$_offset): void
     {
-        $this->m_value = $this->mbox_to_email(implode('.', $this->_decode($_rdata, $_offset, true)));
+        $this->m_value = $this->mbox_to_email(implode('.', array_map([ self::class, 'escapeLabel' ], $this->_decode($_rdata, $_offset))));
     }
 
     /**
@@ -73,13 +73,10 @@ final class Mailbox extends \NetDNS2\Data
     private function mbox_to_email(string $_mailbox): string
     {
         //
-        // split on the first . found, but use a negative lookbehind to skip any escaped instances
+        // the first label is the local part; split on the unescaped periods only
         //
-        $x = preg_split('/(?<!\\\)\./', strtolower($_mailbox), 2);
-        if ($x === false)
-        {
-            return $_mailbox;
-        }
+        $labels = self::splitText(strtolower($_mailbox));
+        $local  = array_shift($labels);
 
         //
         // according to RFC1035, the RNAME value in an SOA record has to be an email address, but practically, DNS servers don't
@@ -88,7 +85,7 @@ final class Mailbox extends \NetDNS2\Data
         // this takes into account cases where there's a "." (e.g. @) in the value, and when there isn't- both cases are 
         // accepted by the DNS server.
         //
-        return (count($x) == 2) ? str_replace('\.', '.', $x[0]) . '@' . $x[1] : $x[0];
+        return (count($labels) > 0) ? str_replace('\.', '.', $local) . '@' . implode('.', $labels) : $local;
     }
 
     /**
@@ -101,7 +98,11 @@ final class Mailbox extends \NetDNS2\Data
             return $_mailbox;
         }
 
-        $x = explode('@', $_mailbox);
+        //
+        // split on the first @ only; anything after it belongs to the domain part and must be encoded, so that the encoding
+        // reproduces the name that was received
+        //
+        $x = explode('@', $_mailbox, 2);
 
         return str_replace('.', '\.', $x[0]) . '.' . $x[1];
     }

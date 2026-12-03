@@ -28,6 +28,11 @@ final class Text extends \NetDNS2\Data
       */
     public function encode(int &$_offset = -1): string
     {
+        if (strlen($this->m_value) > 255)
+        {
+            throw new \NetDNS2\Exception('character-string exceeds the 255 octet limit defined in RFC 1035.', \NetDNS2\ENUM\Error::INT_PARSE_ERROR);
+        }
+
         return pack('Ca*', strlen($this->m_value), $this->m_value);
     }
 

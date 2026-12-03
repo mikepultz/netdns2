@@ -52,6 +52,15 @@ final class File extends \NetDNS2\Cache
         if ( ($this->cache_opened == false) && (file_exists($this->m_options['file']) == true) )
         {
             //
+            // refuse to read through a symlink: in a shared, predictable location (the
+            // default is /tmp) a local attacker could point the cache file at another file.
+            //
+            if (is_link($this->m_options['file']) == true)
+            {
+                return;
+            }
+
+            //
             // check the file size
             //
             $file_size = filesize($this->m_options['file']);
@@ -67,6 +76,16 @@ final class File extends \NetDNS2\Cache
             if ($fp !== false)
             {
                 //
+                // only read a file that this user owns and that nobody else can write to; the size is taken from the same descriptor
+                //
+                $file_size = $this->trustedSize($fp);
+                if ($file_size <= 0)
+                {
+                    fclose($fp);
+                    return;
+                }
+
+                //
                 // lock the file just in case
                 //
                 flock($fp, LOCK_EX);
@@ -77,7 +96,7 @@ final class File extends \NetDNS2\Cache
                 $data = fread($fp, $file_size);
                 if ($data !== false)
                 {
-                    $decoded = unserialize(strval($data), ['allowed_classes' => false]);
+                    $decoded = @unserialize(strval($data), ['allowed_classes' => false]);
 
                     if (is_array($decoded) == true)
                     {
@@ -112,6 +131,42 @@ final class File extends \NetDNS2\Cache
     }
 
     /**
+     * checks that the opened cache file is safe to use: a regular, single-link file that this user owns and that no other user can
+     * write to. the check is made on the opened descriptor, so it describes the file that is actually read or written.
+     *
+     * @param resource $_fp the opened cache file
+     *
+     * @return int the size of the file in bytes, or -1 if the file must not be used
+     *
+     */
+    private function trustedSize($_fp): int
+    {
+        $st = fstat($_fp);
+        if ($st === false)
+        {
+            return -1;
+        }
+
+        //
+        // owner and permission bits carry no meaning on Windows
+        //
+        if (PHP_OS_FAMILY != 'Windows')
+        {
+            if ( (($st['mode'] & 0170000) != 0100000) || ($st['nlink'] != 1) || (($st['mode'] & 0022) != 0) )
+            {
+                return -1;
+            }
+
+            if ( (function_exists('posix_geteuid') == true) && ($st['uid'] != posix_geteuid()) )
+            {
+                return -1;
+            }
+        }
+
+        return $st['size'];
+    }
+
+    /**
      * destructor
      */
     public function __destruct()
@@ -125,11 +180,37 @@ final class File extends \NetDNS2\Cache
         }
 
         //
+        // refuse to write through a symlink (symlink attack in a shared /tmp location)
+        //
+        if (is_link($this->m_options['file']) == true)
+        {
+            return;
+        }
+
+        //
         // open the file for reading/writing
         //
-        $fp = fopen($this->m_options['file'], 'a+');
+        $mask = umask(0077);
+        $fp   = @fopen($this->m_options['file'], 'a+');
+        umask($mask);
+
         if ($fp !== false)
         {
+            //
+            // never merge from, or write into, a file that this user does not own or that others can write to
+            //
+            if ($this->trustedSize($fp) < 0)
+            {
+                fclose($fp);
+                return;
+            }
+
+            //
+            // restrict the cache file to the owner so other local users can't recover the
+            // DNS query history from it
+            //
+            @chmod($this->m_options['file'], 0600);
+
             //
             // lock the file just in case
             //
@@ -143,9 +224,9 @@ final class File extends \NetDNS2\Cache
             //
             // get the file size first; in PHP 8.0 fread() was changed to throw an exception if you try and read 0 bytes from a file.
             //
-            $file_size = @filesize($this->m_options['file']);
+            $file_size = $this->trustedSize($fp);
 
-            if ( ($file_size !== false) && ($file_size > 0) )
+            if ($file_size > 0)
             {
                 //
                 // read the file contents
@@ -159,7 +240,7 @@ final class File extends \NetDNS2\Cache
                     //
                     $c = $this->cache_data;
 
-                    $decoded = unserialize(strval($data), ['allowed_classes' => false]);
+                    $decoded = @unserialize(strval($data), ['allowed_classes' => false]);
 
                     if (is_array($decoded) == true)
                     {
@@ -169,19 +250,17 @@ final class File extends \NetDNS2\Cache
             }
 
             //
-            // truncate the file
-            //
-            ftruncate($fp, 0);
-
-            //
-            // clean the data
+            // build the new content before touching the file, so a failure here leaves the old content in place
             //
             $this->clean();
 
-            //
-            // resize the data
-            //
             $data = $this->resize();
+
+            //
+            // truncate the file
+            //
+            rewind($fp);
+            ftruncate($fp, 0);
 
             if (is_null($data) == false)
             {

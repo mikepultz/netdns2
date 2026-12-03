@@ -162,7 +162,10 @@ final class SIG extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least 18 fixed octets and at least the root label of the signer
+        //
+        if ($this->rdlength < 19)
         {
             return false;
         }
@@ -175,13 +178,7 @@ final class SIG extends \NetDNS2\RR
 
         list('a' => $typecovered, 'b' => $algorithm, 'c' => $this->labels, 'd' => $this->origttl, 'e' => $e, 'f' => $f, 'g' => $this->keytag) = (array)$val;
 
-        if (\NetDNS2\ENUM\RR\Type::exists($typecovered) == true)
-        {
-            $this->typecovered = \NetDNS2\ENUM\RR\Type::set($typecovered)->label();
-        } else
-        {
-            $this->typecovered = 'TYPE' . $typecovered;
-        }
+        $this->typecovered = \NetDNS2\ENUM\RR\Type::labelOf($typecovered);
 
         $this->algorithm = \NetDNS2\ENUM\DNSSEC\Algorithm::set($algorithm);
 
@@ -225,7 +222,7 @@ final class SIG extends \NetDNS2\RR
         // pack the value
         //
         $data = pack('nCCNNNn',
-            \NetDNS2\ENUM\RR\Type::set($this->typecovered)->value,
+            \NetDNS2\ENUM\RR\Type::valueOf($this->typecovered),
             $this->algorithm->value,
             $this->labels,
             $this->origttl,

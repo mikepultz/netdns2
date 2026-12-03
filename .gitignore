@@ -4,3 +4,6 @@ tests/.phpunit.result.cache
 tests/.phpunit.cache
 cov-int
 myproject.tgz
+CLAUDE.md
+QUIC.md
+FEATURE_MULTI.md

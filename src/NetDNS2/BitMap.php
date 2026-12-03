@@ -107,74 +107,77 @@ final class BitMap
      *
      * @return array<string>
      *
+     * @throws \NetDNS2\Exception
      */
     public static function bitMapToArray(string $_data): array
     {
-        if (strlen($_data) == 0)
-        {
-            return [];
-        }
-
         $output = [];
         $offset = 0;
         $total  = strlen($_data);
+        $last   = -1;
 
         while($offset < $total)
         {
             //
-            // unpack the window and length values
+            // each block is a window number, a bitmap length of 1 to 32 octets and the bitmap itself, with the window
+            // numbers in increasing order (RFC 4034 section 4.1.2)
             //
-            $val = unpack('Cx/Cy', $_data, $offset);
-            if ($val === false)
+            if (($offset + 2) > $total)
             {
-                return [];
+                throw new \NetDNS2\Exception('invalid type bitmap: truncated window block.', \NetDNS2\ENUM\Error::INT_PARSE_ERROR);
             }
 
-            list('x' => $window, 'y' => $bm_length) = (array)$val;
-            $offset += 2;
+            $window    = ord($_data[$offset]);
+            $bm_length = ord($_data[$offset + 1]);
+            $offset   += 2;
 
-            //
-            // copy out the bitmap value
-            //
-            $bitmap = unpack('C*', substr($_data, $offset, $bm_length));
-            if ($bitmap === false)
+            if ( ($bm_length < 1) || ($bm_length > 32) || (($offset + $bm_length) > $total) || ($window <= $last) )
             {
-                return [];
+                throw new \NetDNS2\Exception('invalid type bitmap: bad window number or bitmap length.', \NetDNS2\ENUM\Error::INT_PARSE_ERROR);
+            }
+
+            $last = $window;
+
+            for($i=0; $i<$bm_length; $i++)
+            {
+                $octet = ord($_data[$offset + $i]);
+
+                for($bit=0; $bit<8; $bit++)
+                {
+                    if (($octet & (0x80 >> $bit)) != 0)
+                    {
+                        $output[] = \NetDNS2\ENUM\RR\Type::labelOf($window * 256 + $i * 8 + $bit);
+                    }
+                }
             }
 
             $offset += $bm_length;
+        }
 
-            //
-            // I'm not sure if there's a better way of doing this, but PHP doesn't
-            // have a 'B' flag for unpack()
-            //
-            $bitstr = '';
+        return $output;
+    }
 
-            foreach((array)$bitmap as $r)
+    /**
+     * returns the RR type for a mnemonic, or null when the mnemonic is not defined; the table is built once
+     *
+     */
+    private static function typeByLabel(string $_label): ?\NetDNS2\ENUM\RR\Type
+    {
+        /** @var array<string,\NetDNS2\ENUM\RR\Type> $map */
+        static $map = [];
+
+        if (count($map) == 0)
+        {
+            foreach(\NetDNS2\ENUM\RR\Type::cases() as $entry)
             {
-                $bitstr .= sprintf('%08b', $r);
-            }
-
-            $blen = strlen($bitstr);
-
-            for($i=0; $i<$blen; $i++)
-            {
-                if ($bitstr[$i] == '1')
+                if (isset($map[$entry->label()]) == false)
                 {
-                    $type = $window * 256 + $i;
-
-                    if (\NetDNS2\ENUM\RR\Type::exists($type) == true)
-                    {
-                        $output[] = \NetDNS2\ENUM\RR\Type::set($type)->label();
-                    } else
-                    {
-                        $output[] = 'TYPE' . $type;
-                    }
+                    $map[$entry->label()] = $entry;
                 }
             }
         }
 
-        return $output;
+        return $map[$_label] ?? null;
     }
 
     /**
@@ -201,17 +204,24 @@ final class BitMap
             //
             // get the type id for the RR
             //
-            if (\NetDNS2\ENUM\RR\Type::exists($rr) == true)
+            $known = self::typeByLabel($rr);
+
+            if ( (is_null($known) == true) && (is_numeric($rr) == true) && (\NetDNS2\ENUM\RR\Type::exists($rr) == true) )
+            {
+                $known = \NetDNS2\ENUM\RR\Type::set($rr);
+            }
+
+            if (is_null($known) == false)
             {
                 //
                 // skip meta types or qtypes
                 //
-                if (\NetDNS2\ENUM\RR\Type::set($rr)->meta() == true)
+                if ($known->meta() == true)
                 {
                     continue;
                 }
-            
-                $type = \NetDNS2\ENUM\RR\Type::set($rr)->value;
+
+                $type = $known->value;
 
             } else
             {
@@ -227,6 +237,14 @@ final class BitMap
                 if ($type <= 0)
                 {
                     continue;
+                }
+
+                //
+                // a type number is 16 bits; a larger value would wrap into another window when packed
+                //
+                if ($type > 65535)
+                {
+                    throw new \NetDNS2\Exception(sprintf('invalid resource record type in bitmap: %s', $rr), \NetDNS2\ENUM\Error::INT_INVALID_TYPE);
                 }
             }
 

@@ -68,7 +68,7 @@ final class APL extends \NetDNS2\RR
     {
         foreach($_rdata as $item)
         {
-            if (preg_match('/^(!?)([1|2])\:([^\/]*)\/([0-9]{1,3})$/', $item, $m) == 1)
+            if (preg_match('/^(!?)([12])\:([^\/]*)\/([0-9]{1,3})$/', $item, $m) == 1)
             {
                 $val = [
 
@@ -121,6 +121,14 @@ final class APL extends \NetDNS2\RR
         while($offset < $this->rdlength)
         {
             //
+            // each item starts with 4 octets of family, prefix, negate and length
+            //
+            if (($offset + 4) > $this->rdlength)
+            {
+                return false;
+            }
+
+            //
             // unpack the family, prefix, negate and length values
             //
             $val = unpack('naddress_family/Cprefix/Cextra', substr($this->rdata, $offset));
@@ -137,6 +145,17 @@ final class APL extends \NetDNS2\RR
 
             unset($val['extra']);
             $offset += 4;
+
+            //
+            // the address part can't be longer than an address of its family (4 octets for IPv4, 16 for IPv6), and it has
+            // to be fully present in the rdata; anything else can't be re-encoded to the octets that were received.
+            //
+            $max = ($val['address_family'] == self::ADDRESS_FAMILY_IPV4) ? 4 : 16;
+
+            if ( ($val['afd_length'] > $max) || (($offset + $val['afd_length']) > $this->rdlength) )
+            {
+                throw new \NetDNS2\Exception(sprintf('invalid APL address length: %d', $val['afd_length']), \NetDNS2\ENUM\Error::INT_PARSE_ERROR);
+            }
 
             //
             // the address portion is a 0-truncated value, based on the length

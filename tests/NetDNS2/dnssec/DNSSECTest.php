@@ -187,6 +187,119 @@ class DNSSECTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
+     * validate() must reject an RRSIG whose signer name does not cover the RRset owner
+     * (cross-zone forgery guard - audit finding C1). here example.com is "signed" by an
+     * unrelated zone (evil.example); even with a valid time window this must be bogus.
+     *
+     */
+    public function testCrossSignerRRSIGRejected(): void
+    {
+        $resolver  = new \NetDNS2\Resolver([ 'nameservers' => [ '127.0.0.1' ] ]);
+        $validator = new \NetDNS2\DNSSEC\Validator($resolver);
+        $validator->addTrustAnchor($this->dummyAnchor());
+
+        /** @var \NetDNS2\RR\A $a */
+        $a = \NetDNS2\RR::fromString('example.com. 300 IN A 93.184.216.34');
+
+        //
+        // owner is example.com but the signer name is evil.example, which does not cover
+        // example.com; the time window spans "now" so it is the signer check that fires.
+        //
+        /** @var \NetDNS2\RR\RRSIG $rrsig */
+        $rrsig = \NetDNS2\RR::fromString(
+            'example.com. 300 IN RRSIG A 8 2 300 20300101000000 20200101000000 12345 evil.example. AAAA'
+        );
+
+        $response = $this->buildResponse([ $a, $rrsig ]);
+
+        $this->expectException(\NetDNS2\Exception::class);
+        $this->expectExceptionCode(\NetDNS2\ENUM\Error::INT_DNSSEC_BOGUS->value);
+
+        $validator->validate($response);
+    }
+
+    /**
+     * validate() must fail closed on a response with no validatable answer RRset rather
+     * than silently returning success (audit finding C2). without an NSEC/NSEC3 proof an
+     * empty/negative answer cannot be authenticated, so it must be rejected.
+     *
+     */
+    public function testEmptyAnswerRejected(): void
+    {
+        $resolver  = new \NetDNS2\Resolver([ 'nameservers' => [ '127.0.0.1' ] ]);
+        $validator = new \NetDNS2\DNSSEC\Validator($resolver);
+        $validator->addTrustAnchor($this->dummyAnchor());
+
+        $response = $this->buildResponse([]);
+
+        $this->expectException(\NetDNS2\Exception::class);
+        $this->expectExceptionCode(\NetDNS2\ENUM\Error::INT_DNSSEC_UNSIGNED->value);
+
+        $validator->validate($response);
+    }
+
+    /**
+     * state() must return INDETERMINATE when no trust anchor is configured.
+     *
+     */
+    public function testStateIndeterminate(): void
+    {
+        $validator = new \NetDNS2\DNSSEC\Validator(new \NetDNS2\Resolver([ 'nameservers' => [ '127.0.0.1' ] ]));
+
+        /** @var \NetDNS2\RR\A $a */
+        $a = \NetDNS2\RR::fromString('example.com. 300 IN A 93.184.216.34');
+
+        $this->assertSame(\NetDNS2\ENUM\DNSSEC\State::INDETERMINATE, $validator->state($this->buildResponse([ $a ])));
+    }
+
+    /**
+     * state() must return BOGUS, not INSECURE, for an answer with no signature when nothing proves
+     * that the name lies below an unsigned delegation (signatures stripped from a signed zone).
+     *
+     */
+    public function testStateInsecure(): void
+    {
+        //
+        // a resolver that can't answer: the DS walk that would prove example.com unsigned fails
+        //
+        $resolver = new class([ 'nameservers' => [ '127.0.0.1' ] ]) extends \NetDNS2\Resolver
+        {
+            protected function sendPacket(\NetDNS2\Packet\Request $_request, bool $_use_tcp = false): \NetDNS2\Packet\Response
+            {
+                throw new \NetDNS2\Exception('offline test resolver.', \NetDNS2\ENUM\Error::INT_FAILED_SOCKET);
+            }
+        };
+
+        $validator = new \NetDNS2\DNSSEC\Validator($resolver);
+        $validator->addTrustAnchor($this->dummyAnchor());
+
+        /** @var \NetDNS2\RR\A $a */
+        $a = \NetDNS2\RR::fromString('example.com. 300 IN A 93.184.216.34');
+
+        $this->assertSame(\NetDNS2\ENUM\DNSSEC\State::BOGUS, $validator->state($this->buildResponse([ $a ])));
+    }
+
+    /**
+     * state() must return BOGUS for a cross-signer RRSIG (forgery attempt).
+     *
+     */
+    public function testStateBogus(): void
+    {
+        $validator = new \NetDNS2\DNSSEC\Validator(new \NetDNS2\Resolver([ 'nameservers' => [ '127.0.0.1' ] ]));
+        $validator->addTrustAnchor($this->dummyAnchor());
+
+        /** @var \NetDNS2\RR\A $a */
+        $a = \NetDNS2\RR::fromString('example.com. 300 IN A 93.184.216.34');
+
+        /** @var \NetDNS2\RR\RRSIG $rrsig */
+        $rrsig = \NetDNS2\RR::fromString(
+            'example.com. 300 IN RRSIG A 8 2 300 20300101000000 20200101000000 12345 evil.example. AAAA'
+        );
+
+        $this->assertSame(\NetDNS2\ENUM\DNSSEC\State::BOGUS, $validator->state($this->buildResponse([ $a, $rrsig ])));
+    }
+
+    /**
      * keyTag() must return the correct value for a known DNSKEY.
      *
      * Wire bytes for DNSKEY 256 3 8 AAAA:

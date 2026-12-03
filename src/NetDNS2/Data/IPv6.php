@@ -48,6 +48,15 @@ final class IPv6 extends \NetDNS2\Data
         // PHP's inet_ntop returns IPv6 addresses in their compressed form, but we want to keep with
         // the preferred standard, so we'll parse it manually.
         //
+        //
+        // guard the offset first so a truncated record doesn't make unpack() throw a
+        // ValueError on an out-of-range offset
+        //
+        if ( ($_offset + 16) > strlen($_rdata) )
+        {
+            return;
+        }
+
         $ar = unpack('n8', $_rdata, $_offset);
         if ($ar !== false)
         {

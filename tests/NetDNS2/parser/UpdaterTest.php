@@ -29,7 +29,6 @@ class UpdaterTest extends \PHPUnit\Framework\TestCase
     private function getPacket(\NetDNS2\Updater $_updater): \NetDNS2\Packet\Request
     {
         $ref = new \ReflectionProperty(\NetDNS2\Updater::class, 'm_packet');
-        $ref->setAccessible(true);
 
         /** @var \NetDNS2\Packet\Request $packet */
         $packet = $ref->getValue($_updater);
@@ -247,6 +246,23 @@ class UpdaterTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
+     * add() must reject a name that merely ends with the zone string but is not within the
+     * zone on a label boundary (e.g. "notexample.com" for zone "example.com").
+     *
+     */
+    public function testAddRejectsSuffixConfusionName(): void
+    {
+        $this->expectException(\NetDNS2\Exception::class);
+
+        $u = new \NetDNS2\Updater('example.com', [ 'nameservers' => [ '127.0.0.1' ] ]);
+
+        /** @var \NetDNS2\RR\A $rr */
+        $rr = \NetDNS2\RR::fromString('notexample.com. 300 IN A 192.0.2.1');
+
+        $u->add($rr);
+    }
+
+    /**
      * delete() with a name that does not belong to the zone throws \NetDNS2\Exception.
      *
      */
@@ -327,5 +343,36 @@ class UpdaterTest extends \PHPUnit\Framework\TestCase
         $packet = $this->getPacket($u);
 
         $this->assertCount(2, $packet->authority);
+    }
+
+    /**
+     * zone membership ignores case and a trailing period on either side, and still refuses an empty label
+     *
+     */
+    public function testZoneCheckIgnoresCaseAndTrailingDot(): void
+    {
+        $u = new \NetDNS2\Updater('Example.COM.', [ 'nameservers' => [ '127.0.0.1' ] ]);
+
+        $ref = new \ReflectionMethod($u, 'checkName');
+
+        foreach([ 'host.example.com', 'host.example.com.', 'HOST.Example.Com', 'example.com' ] as $name)
+        {
+            $ref->invoke($u, $name);
+            $this->addToAssertionCount(1);
+        }
+
+        foreach([ 'host.notexample.com', 'a..example.com', 'x.example.com..' ] as $name)
+        {
+            try
+            {
+                $ref->invoke($u, $name);
+
+                $this->fail(sprintf('%s should be refused', $name));
+
+            } catch (\NetDNS2\Exception $e)
+            {
+                $this->assertGreaterThan(0, $e->getCode());
+            }
+        }
     }
 }

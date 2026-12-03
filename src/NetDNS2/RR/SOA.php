@@ -126,8 +126,14 @@ final class SOA extends \NetDNS2\RR
         $this->rname = new \NetDNS2\Data\Mailbox(\NetDNS2\Data::DATA_TYPE_RFC1035, $_packet, $offset);
 
         //
-        // get the SOA values
+        // get the SOA values; the five 32-bit fields have to fit inside this record, not just inside the packet, or they
+        // would be read from the record that follows
         //
+        if ( ($offset + 20) > ($_packet->offset + $this->rdlength) )
+        {
+            return false;
+        }
+
         $val = unpack('Na/Nb/Nc/Nd/Ne/', $_packet->rdata, $offset);
         if ($val === false)
         {

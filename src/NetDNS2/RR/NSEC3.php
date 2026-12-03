@@ -62,7 +62,7 @@ final class NSEC3 extends \NetDNS2\RR
     /**
      * the salt
      */
-    protected string $salt;
+    protected string $salt = '';
 
     /**
      * the length of the hash value
@@ -72,7 +72,7 @@ final class NSEC3 extends \NetDNS2\RR
     /**
      * the hashed value of the owner name
      */
-    protected string $hashed_owner_name;
+    protected string $hashed_owner_name = '';
 
     /**
      * array of RR type names
@@ -124,7 +124,15 @@ final class NSEC3 extends \NetDNS2\RR
             $this->salt = '';
         } else
         {
-            $this->salt_length = strlen(pack('H*', $salt));
+            //
+            // the salt is written as hex digits, two per octet, at most 255 octets (RFC 5155 section 3.3)
+            //
+            if ( (ctype_xdigit($salt) == false) || ((strlen($salt) % 2) != 0) || (strlen($salt) > 510) )
+            {
+                return false;
+            }
+
+            $this->salt_length = intdiv(strlen($salt), 2);
             $this->salt = strtoupper($salt);
         }
 
@@ -137,6 +145,14 @@ final class NSEC3 extends \NetDNS2\RR
         if ($decode === false)
         {
             $decode = '';
+        }
+
+        //
+        // the hash length is one octet on the wire
+        //
+        if (strlen($decode) > 255)
+        {
+            return false;
         }
 
         $this->hash_length   = strlen($decode);
@@ -154,7 +170,10 @@ final class NSEC3 extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least 5 octets of algorithm, flags, iterations and salt length
+        //
+        if ($this->rdlength < 5)
         {
             return false;
         }
@@ -185,8 +204,14 @@ final class NSEC3 extends \NetDNS2\RR
         }
 
         //
-        // unpack the hash length
+        // unpack the hash length; guard the offset first so a truncated record doesn't make
+        // unpack() throw a ValueError on an out-of-range offset
         //
+        if ($offset >= strlen($this->rdata))
+        {
+            return false;
+        }
+
         $val = unpack('Cx', $this->rdata, $offset);
         if ($val === false)
         {
@@ -230,7 +255,7 @@ final class NSEC3 extends \NetDNS2\RR
         //
         // add the hash length and hash
         //
-        $data .= chr($this->hash_length);
+        $data .= chr($this->hash_length & 0xff);
         if ($this->hash_length > 0)
         {
             $decode = base64_decode($this->hashed_owner_name);

@@ -77,7 +77,10 @@ class TLSA extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least 3 octets of usage, selector and matching type
+        //
+        if ($this->rdlength < 3)
         {
             return false;
         }

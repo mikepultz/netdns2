@@ -61,7 +61,7 @@ final class EUI48 extends \NetDNS2\RR
         //
         foreach($a as $i)
         {
-            if (ctype_xdigit($i) == false)
+            if ( (strlen($i) != 2) || (ctype_xdigit($i) == false) )
             {
                 return false;
             }
@@ -85,7 +85,23 @@ final class EUI48 extends \NetDNS2\RR
             return false;
         }
 
-        $this->address = vsprintf('%02x-%02x-%02x-%02x-%02x-%02x', (array)unpack('C6', $this->rdata));
+        //
+        // an EUI48 is exactly 6 octets; on a truncated record unpack() would warn and
+        // return false, and vsprintf() with too few arguments would throw an uncaught
+        // ValueError. bail cleanly instead.
+        //
+        if (strlen($this->rdata) != 6)
+        {
+            return false;
+        }
+
+        $val = unpack('C6', $this->rdata);
+        if ($val === false)
+        {
+            return false;
+        }
+
+        $this->address = vsprintf('%02x-%02x-%02x-%02x-%02x-%02x', $val);
         return true;
     }
 
@@ -99,7 +115,7 @@ final class EUI48 extends \NetDNS2\RR
         $a = explode('-', $this->address);
         foreach($a as $b)
         {
-            $data .= chr(intval(hexdec($b)));
+            $data .= chr(intval(hexdec($b)) & 0xff);
         }
 
         $_packet->offset += 6;

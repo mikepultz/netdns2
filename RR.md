@@ -398,6 +398,14 @@ A pseudo-RR (meta-type) that carries EDNS(0) options in the additional section o
 | KEYTAG | 14 | RFC 8145 |
 | UMBRELLA | 20292 | Cisco-internal |
 | ZONEVERSION | 19 | RFC 9660 |
+| MQTYPE-QUERY / MQTYPE-RESPONSE | 20 / 21 | RFC 10029 |
+| EDE-EXTRA-TEXT-LANGUAGE | 22 | draft-muks-dns-filtering |
+| FILTERING-CONTACT | 23 | draft-muks-dns-filtering |
+| FILTERING-ORGANIZATION | 24 | draft-muks-dns-filtering |
+| FILTERING-DB | 25 | draft-muks-dns-filtering |
+| SDE (Structured DNS Error) | 26 | draft-ietf-dnsop-structured-dns-error |
+
+An option code with no definition here is kept as a generic OPT option, with its data as received.
 
 ---
 
@@ -657,7 +665,7 @@ Contains a cryptographic digest of the entire zone's contents, allowing recipien
 
 Provides connection endpoints and associated parameters for internet services, enabling clients to connect more efficiently (e.g., via ALPN negotiation, ECH, IP hints). The HTTPS record type (65) is a variant.
 
-**Key fields:** `priority` (0 = alias mode), `target` (domain), `params` (array of SvcParams: `alpn`, `port`, `ipv4hint`, `ipv6hint`, `ech`, `mandatory`, etc.)
+**Key fields:** `priority` (0 = alias mode), `target` (domain), `params` (array of SvcParams: `alpn`, `port`, `ipv4hint`, `ipv6hint`, `ech`, `mandatory`, `docpath` (RFC 9953), `pvd`, etc.). A key with no definition here, such as `oots`, is kept in the generic `keyNNNNN` form with its value as received.
 
 ---
 
@@ -869,6 +877,19 @@ Published by a DNS resolver to communicate its capabilities and configuration to
 
 ---
 
+### WALLET — Public Wallet Address
+| Field | Value |
+|-------|-------|
+| Type | 262 |
+| RFC | — (IANA RRTYPE registration, expert review) |
+| Class | `\NetDNS2\RR\WALLET` |
+
+Associates a cryptocurrency wallet address with a domain name. The wire format is identical to TXT (one or more character-strings); applications expect two strings, the first being the currency abbreviation (e.g. `BTC`, `ETH`) and the second the display form of the wallet address.
+
+**Key fields:** `text` (array of strings)
+
+---
+
 ### TA — DNSSEC Trust Authority
 | Field | Value |
 |-------|-------|
@@ -916,8 +937,9 @@ These types appear in DNS packet headers or the additional section, but are not 
 |------|--------|-----|-------------|
 | **SIG0** | 0 | [RFC 2931](https://www.rfc-editor.org/rfc/rfc2931) | Transaction-level signature using SIG records. The library uses SIG(0) to sign DNS UPDATE messages. Handled via `\NetDNS2\RR\SIG`. |
 | **OPT** | 41 | [RFC 6891](https://www.rfc-editor.org/rfc/rfc6891) | EDNS(0) options container — carried in the additional section, not stored in zone data. See the OPT entry above for the full list of supported EDNS options. |
+| **NXNAME** | 128 | [RFC 9824](https://www.rfc-editor.org/rfc/rfc9824) | Compact Denial of Existence pseudo-type. It never appears as a stored record; it is only used inside NSEC/NSEC3 type bitmaps to signal that a name does not exist. Recognized in bitmaps, and the DNSSEC validator treats an NSEC/NSEC3 bitmap containing NXNAME as proof of non-existence. |
 | **TKEY** | 249 | [RFC 2930](https://www.rfc-editor.org/rfc/rfc2930) | Transaction key establishment for TSIG. Used to negotiate shared secrets for subsequent TSIG-signed requests. |
-| **TSIG** | 250 | [RFC 2845](https://www.rfc-editor.org/rfc/rfc2845) | Transaction signature. Signs individual DNS messages using a pre-shared HMAC secret. Supported algorithms: HMAC-MD5, HMAC-SHA1, HMAC-SHA224, HMAC-SHA256, HMAC-SHA384, HMAC-SHA512. |
+| **TSIG** | 250 | [RFC 8945](https://www.rfc-editor.org/rfc/rfc8945) | Transaction signature. Signs individual DNS messages using a pre-shared HMAC secret. Supported algorithms: HMAC-MD5, HMAC-SHA1, HMAC-SHA224, HMAC-SHA256, HMAC-SHA384, HMAC-SHA512, and the truncated variants HMAC-SHA256-128, HMAC-SHA384-192, HMAC-SHA512-256 (RFC 8945). |
 | **IXFR** | 251 | [RFC 1995](https://www.rfc-editor.org/rfc/rfc1995) | Incremental zone transfer. Only full-zone (AXFR-style) responses to IXFR queries are currently supported. |
 | **AXFR** | 252 | [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035) | Full zone transfer. Fully supported; the library can initiate and receive AXFR responses, optionally authenticated with TSIG or SIG(0). |
 | **ANY** | 255 | [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035) | Wildcard query type requesting all record types for a name. Supported as a query type; handled via `\NetDNS2\RR\ANY`. |
@@ -927,6 +949,8 @@ These types appear in DNS packet headers or the additional section, but are not 
 ## Unsupported Resource Records
 
 The following types are registered in the IANA DNS Parameters registry but are not implemented in NetDNS2. The reason for each omission is given below.
+
+A record of any of these types, or of any other type with no class here, is still parsed: it is returned as a `\NetDNS2\RR\UNKNOWN` object holding the RDATA as received, printed in the [RFC 3597](https://www.rfc-editor.org/rfc/rfc3597) generic form (`TYPE61440 \# 4 0A000001`).
 
 ### Obsolete types — retired in RFC 1035 itself or replaced early
 
@@ -964,14 +988,16 @@ The following types are registered in the IANA DNS Parameters registry but are n
 | **UID** | 101 | — | No RFC. An internal BIND extension for user IDs; not an IANA standard. |
 | **GID** | 102 | — | No RFC. An internal BIND extension for group IDs; not an IANA standard. |
 | **UNSPEC** | 103 | — | No RFC. An internal BIND extension for unspecified data; not an IANA standard. |
-| **DOA** | 259 | Internet-Draft | "DNS-based Objects and Attributes" — the draft ([draft-durand-doa-over-dns](https://datatracker.ietf.org/doc/draft-durand-doa-over-dns/)) has not been standardized. |
-| **WALLET** | 262 | Internet-Draft | A proposed record for cryptocurrency wallet addresses; not yet standardized. |
-| **CLA** | 263 | Internet-Draft | Not yet standardized. |
-| **IPN** | 264 | Internet-Draft | Not yet standardized. |
+| **DOA** | 259 | Internet-Draft | "Digital Object Architecture over DNS" — the draft ([draft-durand-doa-over-dns](https://datatracker.ietf.org/doc/draft-durand-doa-over-dns/)) expired in 2017 and was replaced by draft-durand-object-exchange, which also never advanced. Effectively abandoned. |
+| **CLA** | 263 | Internet-Draft | "BP Convergence Layer Adapter" (Bundle Protocol / delay-tolerant networking), [draft-johnson-dns-ipn-cla](https://datatracker.ietf.org/doc/draft-johnson-dns-ipn-cla/). The wire format (TXT-like character-strings) is defined, but the draft is expired and not WG-adopted, so the format is not yet stable. |
+| **IPN** | 264 | Internet-Draft | "BP Node Number" (Bundle Protocol), same draft as CLA. The wire format (a single 64-bit integer) is defined, but the draft is expired and not yet stable. |
+| **DELEG** | 61440 | Internet-Draft | "Extensible Delegation", [draft-ietf-deleg](https://datatracker.ietf.org/doc/draft-ietf-deleg/). A temporary assignment (expires 2027-10-16) for a working group draft whose format is still changing. |
+| **DELEGPARAM** | 54 | Internet-Draft | "Extensible Delegation Indirection", same draft and temporary assignment as DELEG. |
+| **UNECE** | 69 | Internet-Draft | A value coded per a UNECE Recommendation, [draft-woodcock-faltstrom-external-registry-rrtypes](https://datatracker.ietf.org/doc/draft-woodcock-faltstrom-external-registry-rrtypes/). An individual -00 draft. |
+| **ISO** | 70 | Internet-Draft | A value coded per an ISO standard, same draft as UNECE. |
 
 ### Partially supported / planned
 
 | Type | Number | RFC | Status |
 |------|--------|-----|--------|
 | **IXFR** | 251 | [RFC 1995](https://www.rfc-editor.org/rfc/rfc1995) | Only full-zone (AXFR-style) responses are supported. True incremental transfer parsing (delta sections) is not yet implemented. |
-| **NXNAME** | 128 | Internet-Draft | Reserved for a new authenticated NXDOMAIN response type; not yet standardized or implemented. |

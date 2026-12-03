@@ -36,12 +36,12 @@ final class ZONEVERSION extends \NetDNS2\RR\OPT
     /**
      * an unsigned 1-octet type number (TYPE) distinguishing the format and meaning of VERSION
      */
-    protected int $zone_version_type;
+    protected int $zone_version_type = 0;
 
     /*
      * string conveying the zone version data (VERSION)
      */
-    protected string $zone_version;
+    protected string $zone_version = '';
 
     /**
      * @see \NetDNS2\RR::rrToString()
@@ -67,6 +67,14 @@ final class ZONEVERSION extends \NetDNS2\RR\OPT
         if ($this->option_length == 0)
         {
             return true;
+        }
+
+        //
+        // the label count and the type are 1 octet each (RFC 9660)
+        //
+        if (strlen($this->option_data) < 2)
+        {
+            return false;
         }
 
         $val = unpack('Cx/Cy/H*z', $this->option_data);

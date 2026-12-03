@@ -53,7 +53,7 @@ final class NSEC3PARAM extends \NetDNS2\RR
     /**
      * the salt
      */
-    protected string $salt;
+    protected string $salt = '';
 
     /**
      * @see \NetDNS2\RR::rrToString()
@@ -93,7 +93,15 @@ final class NSEC3PARAM extends \NetDNS2\RR
             $this->salt = '';
         } else
         {
-            $this->salt_length = strlen(pack('H*', $salt));
+            //
+            // the salt is written as hex digits, two per octet, at most 255 octets (RFC 5155 section 3.3)
+            //
+            if ( (ctype_xdigit($salt) == false) || ((strlen($salt) % 2) != 0) || (strlen($salt) > 510) )
+            {
+                return false;
+            }
+
+            $this->salt_length = intdiv(strlen($salt), 2);
             $this->salt = strtoupper($salt);
         }
 
@@ -105,7 +113,10 @@ final class NSEC3PARAM extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least 5 octets of algorithm, flags, iterations and salt length
+        //
+        if ($this->rdlength < 5)
         {
             return false;
         }

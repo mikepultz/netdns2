@@ -122,6 +122,14 @@ final class LOC extends \NetDNS2\RR
             $latsec     = floatval((strlen($x[5]) == 0) ? 0 : $x[5]);
             $lathem     = strtoupper($x[6]);
 
+            //
+            // RFC 1876 section 3: degrees of latitude 0 to 90, minutes and seconds below 60
+            //
+            if ( ($latmin >= 60) || ($latsec >= 60) || (($latdeg + ($latmin / 60) + ($latsec / 3600)) > 90) )
+            {
+                return false;
+            }
+
             $this->latitude = $this->dms2d($latdeg, $latmin, $latsec, $lathem);
 
             //
@@ -131,6 +139,14 @@ final class LOC extends \NetDNS2\RR
             $lonmin     = floatval((strlen($x[9]) == 0) ? 0 : $x[9]);
             $lonsec     = floatval((strlen($x[11]) == 0) ? 0 : $x[11]);
             $lonhem     = strtoupper($x[12]);
+
+            //
+            // degrees of longitude 0 to 180, minutes and seconds below 60
+            //
+            if ( ($lonmin >= 60) || ($lonsec >= 60) || (($londeg + ($lonmin / 60) + ($lonsec / 3600)) > 180) )
+            {
+                return false;
+            }
 
             $this->longitude = $this->dms2d($londeg, $lonmin, $lonsec, $lonhem);
 
@@ -144,6 +160,14 @@ final class LOC extends \NetDNS2\RR
             $this->vert_pre     = strval($x[19] ?? 10);
             $this->altitude     = floatval($x[13]);
 
+            //
+            // the altitude field holds -100000.00 to 42849672.95 m (RFC 1876 section 3)
+            //
+            if ( ($this->altitude < -100000) || ($this->altitude > 42849672.95) )
+            {
+                return false;
+            }
+
             return true;
         }
 
@@ -155,7 +179,10 @@ final class LOC extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least 16 fixed octets
+        //
+        if ($this->rdlength < 16)
         {
             return false;
         }
@@ -265,16 +292,21 @@ final class LOC extends \NetDNS2\RR
      */
     private function precision_a_to_n(string $_precision): int
     {
+        //
+        // RFC 1876 appendix A (precsize_aton): the value in centimetres as a mantissa and a power of ten, each 0 to 9;
+        // a value too large for 9e9 cm is clamped to it
+        //
+        $cm       = intval(round(floatval($_precision) * 100));
         $exponent = 0;
 
-        while(intval($_precision) > $this->m_power_of_ten[1 + $exponent])
+        while( ($exponent < 9) && ($cm >= (10 ** ($exponent + 1))) )
         {
             $exponent++;
         }
 
-        $mantissa = intval(0.5 + (intval($_precision) / $this->m_power_of_ten[$exponent]));
+        $mantissa = min(intdiv($cm, 10 ** $exponent), 9);
 
-        return ($mantissa & 0xF) << 4 | $exponent;
+        return ($mantissa << 4) | $exponent;
     }
 
     /**
@@ -313,10 +345,10 @@ final class LOC extends \NetDNS2\RR
 
         if ($_latlng == 'LAT')
         {
-            $hem = ($_data > 0) ? 'N' : 'S';
+            $hem = ($_data >= 0) ? 'N' : 'S';
         } else
         {
-            $hem = ($_data > 0) ? 'E' : 'W';
+            $hem = ($_data >= 0) ? 'E' : 'W';
         }
 
         $_data = abs($_data);

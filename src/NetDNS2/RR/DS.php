@@ -77,7 +77,10 @@ class DS extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least 4 octets of key tag, algorithm and digest type
+        //
+        if ($this->rdlength < 4)
         {
             return false;
         }

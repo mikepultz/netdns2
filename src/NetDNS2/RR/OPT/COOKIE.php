@@ -72,9 +72,14 @@ final class COOKIE extends \NetDNS2\RR\OPT
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->option_length == 0)
+        //
+        // a cookie option is an 8 octet client cookie, optionally followed by an 8 to 32 octet server cookie (RFC 7873)
+        //
+        $length = strlen($this->option_data);
+
+        if ( ($length != 8) && ( ($length < 16) || ($length > 40) ) )
         {
-            return true;
+            return false;
         }
 
         //

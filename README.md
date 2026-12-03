@@ -91,6 +91,7 @@ Version 1.x will be maintained for the foreseeable  future.
 
 * [Config Options](#config-options)
 * [Basic Examples](#basic-examples)
+    * [The Response Object](#response)
 * [DNS over TLS (DoT)](#dot)
 * [DNS over HTTP (DoH)](#doh)
 * [DNSSEC with Signature Verification](#dnssec)
@@ -171,6 +172,23 @@ Configuration options can be passed to the `NetDNS2\Resolver`, `NetDNS2\Updater`
         'tls_context'   => [ 'verify_peer' => false, 'verify_peer_name' => false ],
 
         //
+        // the HTTP method to use for DNS-over-HTTPS (DoH) requests: 'POST' (RFC 8484 default)
+        // or 'GET' (the wire query is base64url-encoded into the ?dns= parameter).
+        //
+        // string, defaults to 'POST'
+        //
+        'doh_method'    => 'POST',
+
+        //
+        // automatically pad queries to a 128-octet block boundary (RFC 8467) using the
+        // EDNS(0) Padding option, when sending over an encrypted transport (DoT/DoH). This
+        // improves privacy by hiding the query length.
+        //
+        // boolean, defaults to false.
+        //
+        'auto_padding'  => false,
+
+        //
         // DNS Port to use; -1 means default of 53 (or 853 when using DoT)
         //
         // int, defaults to -1
@@ -239,6 +257,18 @@ Configuration options can be passed to the `NetDNS2\Resolver`, `NetDNS2\Updater`
         // boolean, defaults to false
         //
         'strict_query_mode' => true,
+
+        //
+        // cname_chase: if the answer contains a CNAME (or chain of CNAMEs) for the queried 
+        // name but not the requested type, re-query the canonical name and merge the result.
+        // Off by default; recursive servers already return the full chain, so this mainly 
+        // matters when querying authoritative servers directly. Bounded against CNAME loops.
+        // strict_query_mode takes precedence: when both are enabled, an answer reached
+        // through a CNAME is emptied and no chasing is done.
+        //
+        // boolean, defaults to false
+        //
+        'cname_chase'   => false,
 
         //
         // if we should set the recursion desired bit to 1 or 0.
@@ -392,6 +422,27 @@ The main `NetDNS2\Resolver` class is used to look up DNS records.
         echo "::query() failed: ", $e->getMessage(), "\n";
     }
 
+#### <a name="response"></a>The Response Object
+
+`query()` returns a `NetDNS2\Packet\Response`. Alongside the `answer`, `authority`, and `additional` record arrays, it carries some metadata about where the answer came from and how long it took:
+
+| Property | Description |
+|----------|-------------|
+| `answer_from` | The name server the answer came from, as *you* configured it — an IP address, a host name, or a DoH endpoint URL. |
+| `remote_server` | The address that actually answered: the peer address of the socket the response was read off, or for DoH the endpoint cURL connected to. Falls back to the `answer_from` value if the peer address isn't available. |
+| `answer_socket_type` | `NetDNS2\Socket::SOCK_DGRAM` (UDP, and DoH) or `NetDNS2\Socket::SOCK_STREAM` (TCP, and DoT). |
+| `response_time` | How long the query took, in seconds, as a float. |
+
+`answer_from` and `remote_server` usually refer to the same host, but they differ whenever the configured value isn't a literal address — a host name, or a DoH URL — and when a transparent proxy or DNS redirection answers in place of the server you addressed:
+
+    $r = new \NetDNS2\Resolver([ 'nameservers' => [ 'https://cloudflare-dns.com/dns-query' ]]);
+
+    $res = $r->query('example.com', 'A');
+
+    echo $res->answer_from;     // https://cloudflare-dns.com/dns-query  (what you configured)
+    echo $res->remote_server;   // 104.16.249.249                       (what actually answered)
+
+`remote_server` was added in v2.0.9; `answer_from` is unchanged, so existing code that reads it keeps working.
 
 ### <a name="dot"></a>DNS over TLS (DoT)
 
@@ -467,6 +518,10 @@ To enable DoH, simple pass name server values as URLs instead of IP addresses, f
     }
     
 NetDNS2 performs DoH requests according to [RFC 8484](https://datatracker.ietf.org/doc/html/rfc8484), using `application/dns-message` (wire format) formatted messages (not using JSON), over HTTPS (HTTP is not supported).
+
+By default DoH uses the HTTP `POST` method. To use `GET` instead (the query is base64url-encoded into the `?dns=` parameter), set the `doh_method` option:
+
+    $r->doh_method = 'GET';
 
 >DoH has not currently be tested with DNS Updates - support for this is undefined.
 
@@ -547,7 +602,13 @@ Relying on the upstream resolver's `ad` bit trusts that resolver to do the right
         echo "DNSSEC validation failed: " . $e->getMessage() . "\n";
     }
 
-`validate()` walks the full RRSIG → DNSKEY → DS → … → root KSK chain for every RRset in the response. It throws a `\NetDNS2\Exception` on any failure (expired signature, broken chain, missing record, etc.) and returns normally on success.
+`validate()` walks the full RRSIG → DNSKEY → DS → … → root KSK chain for every RRset in the answer section, and requires those RRsets to answer the question (directly or through a CNAME chain). It also authenticates negative answers (NXDOMAIN / NODATA) using the NSEC and NSEC3 records in the authority section, including closest-encloser proofs, wildcard handling, and RFC 9824 Compact Denial of Existence; a name covered by an NSEC3 opt-out span is reported as unsigned, not as a proven denial. It throws a `\NetDNS2\Exception` on any failure (expired signature, broken chain, unproven non-existence, etc.) and returns normally on success. Only the answer section (and, for a negative answer, its NSEC/NSEC3 proof) is validated: other records in the authority and additional sections, such as glue addresses, are not signed and are left as received. A validated record whose TTL is above the signed original TTL has its TTL lowered to that value.
+
+If you'd rather branch on the outcome than catch an exception, `state()` returns a `\NetDNS2\ENUM\DNSSEC\State` — `SECURE`, `INSECURE`, `BOGUS`, or `INDETERMINATE`. `INSECURE` is returned only when every unsigned name in the response lies at or below a delegation that a validated chain of DS and NSEC/NSEC3 records proves to be unsigned; missing signatures anywhere else are `BOGUS`:
+
+    $state = $v->state($res);   // e.g. \NetDNS2\ENUM\DNSSEC\State::SECURE
+
+A DS or DNSKEY lookup that fails while walking the chain (a timeout, SERVFAIL, or refused query) also gives `BOGUS`, since the chain can't be proven either way and the validator fails closed. To tell a lookup failure apart from a bad signature, call `validate()` and look at the exception: a failed DNSKEY lookup throws the resolver's own error (for example `INT_FAILED_SOCKET`), and a failed DS lookup throws `INT_DNSSEC_CHAIN` with a message starting "DS query for zone". Retrying later, or against another name server, may then succeed.
 
 You can also supply your own trust anchor for a private or split-horizon zone:
 
@@ -555,7 +616,7 @@ You can also supply your own trust anchor for a private or split-horizon zone:
         'internal. 0 IN DS 12345 8 2 <hex-digest>'
     ));
 
-Supported algorithms: RSA (RSAMD5 / RSASHA1 / RSASHA256 / RSASHA512), ECDSA (P-256 / P-384), and ED25519. Requires `ext-openssl`; `ext-sodium` is used for ED25519 when available.
+Supported algorithms: RSA (RSASHA1 / RSASHA256 / RSASHA512), ECDSA (P-256 / P-384), ED25519, and ML-DSA-44 (algorithm 18, [draft-westerbaan-dnssec-mldsa](https://datatracker.ietf.org/doc/draft-westerbaan-dnssec-mldsa/); needs OpenSSL 3.5 or later). RSAMD5 is rejected as insecure per RFC 8624. Requires `ext-openssl`; `ext-sodium` is used for ED25519 when available.
 
 ### <a name="objects"></a>Data Objects
 
@@ -619,6 +680,14 @@ Set in a resolv.conf file, or directly in the namservers array.
 
 All resource records that support IPv6 (AMTRELAY, APL, SVCB, IPSECKEY, etc.) are supported by NetDNS2.
 
+#### Unknown Record Types
+
+A record of a type NetDNS2 has no class for (a newly assigned type, or one without a stable specification) is returned as a `\NetDNS2\RR\UNKNOWN` object instead of failing the response ([RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597)). The same applies to a known record holding a value the library doesn't know, such as a new DNSSEC algorithm number. The RDATA is kept exactly as received, so the record re-encodes to the same octets, and it is printed in the generic text form, which `\NetDNS2\RR::fromString()` also reads:
+
+    example.com. 3600 IN TYPE61440 \# 4 0A000001
+
+`typeValue()` returns the type number and `typeLabel()` the mnemonic or `TYPEnnn` name. A type with no mnemonic can also be queried by that name, as in `$r->query('example.com', 'TYPE61440')`; the question's `typeValue()` and `typeLabel()` work the same way. EDNS options and SVCB keys with no definition here are kept the same way, as a generic OPT option and in the `keyNNNNN` form.
+
 ### <a name="cache"></a>Local Cache
 
 NetDNS2 includes a built-in local cache to improve query performance. The cache is disabled by default, and currently supports:
@@ -651,11 +720,14 @@ NetDNS2 can use a flat file to store the cache information. The `file` must be i
             'file'  => '/tmp/cache.txt',    // the file to serialize cache content to
             'size'  => 50000,               // the max file size for this cache file
 
-            'ttl_override' => 300           // int, in seconds, to cache data for
+            'ttl_override' => 300,          // int, in seconds, to cache data for
+            'max_ttl'      => 86400         // int, in seconds, the longest any entry is cached
         ]
     ]);
 
 The `ttl_override` option is supported by all Caching extensions, and lets you override the Cache duration, which normally defaults to the TTL value on the response.
+
+The `max_ttl` option, also supported by all Caching extensions, caps how long any entry is cached, whatever TTL the response (or `ttl_override`) gives; it defaults to one year. The Memcached extension also never caches an entry for more than 30 days, since Memcached reads a longer expiry as an absolute time.
 
 #### <a name="shm"></a>Shared Memory (Shm)
 
@@ -997,15 +1069,35 @@ This option only makes sense when `use_tcp` is also set to true.
     //
     $r->edns->zone_version(true);
 
+##### DNS Multiple QTYPEs - [RFC 10029](https://datatracker.ietf.org/doc/html/rfc10029)
+
+    //
+    // multiple_qtypes(boolean enable, array additional_types)
+    //
+    $r->edns->multiple_qtypes(true, [ 'AAAA', 'HTTPS' ]);
+
+The server lists the types it answered in an MQTYPE-Response option (`\NetDNS2\RR\OPT\MQTYPE`). The extra answers are not checked by the DNSSEC validator, which validates the answer to the question in the question section.
+
+##### Structured DNS Error - [draft-ietf-dnsop-structured-dns-error](https://datatracker.ietf.org/doc/draft-ietf-dnsop-structured-dns-error/)
+
+    //
+    // structured_error(boolean enable)
+    //
+    $r->edns->structured_error(true);
+
+##### Options Read From Responses
+
+These options are only sent by servers, and are parsed when they appear in a response: EDE-EXTRA-TEXT-LANGUAGE, FILTERING-CONTACT, FILTERING-ORGANIZATION, and FILTERING-DB ([draft-muks-dns-filtering](https://datatracker.ietf.org/doc/draft-muks-dns-filtering/)), each holding its value in `$text`. Extended DNS Error options print the IANA name of the info code, and `infoCodeName()` returns it.
+
 ### <a name="signing"></a>Request Signing
 
 NetDNS2 has support to sign outgoing requests using `TSIG` and `SIG(0)` (asymmetric private/public key) authentication. `NetDNS2\Resolver` (for zone transfers), `NetDNS2\Updater` (dynamic DNS updates), and `NetDNS2\Notifier` requests can be signed using either authentication type.
 
 #### <a name="tsig"></a>TSIG
 
-A TSIG (Transaction SIGnature) can be added to the request to authenticate the request. See [RFC 2845](https://datatracker.ietf.org/doc/html/rfc2845) for more details.
+A TSIG (Transaction SIGnature) can be added to the request to authenticate the request. See [RFC 8945](https://datatracker.ietf.org/doc/html/rfc8945) for more details.
 
-The default signing algorithm is HMAC-SHA256. HMAC-MD5, HMAC-SHA1, HMAC-SHA224, HMAC-SHA384, and HMAC-SHA512 are also supported and can be passed as an optional third argument to `signTSIG()`.
+The default signing algorithm is HMAC-SHA256. HMAC-MD5, HMAC-SHA1, HMAC-SHA224, HMAC-SHA384, and HMAC-SHA512 are also supported, along with the RFC 8945 truncated variants HMAC-SHA256-128, HMAC-SHA384-192, and HMAC-SHA512-256; any of these can be passed as an optional third argument to `signTSIG()`.
 
 In BIND, a zone can be setup to allow updates using a TSIG like:
 

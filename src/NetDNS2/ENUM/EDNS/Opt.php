@@ -35,6 +35,13 @@ enum Opt: int
     case SERVERTAG      = 17;       // Not Implemented
     case RCHANNEL       = 18;       // RFC 9567
     case ZONEVERSION    = 19;       // RFC 9660
+    case MQTYPEQUERY    = 20;       // RFC 10029
+    case MQTYPERESPONSE = 21;       // RFC 10029
+    case EDETEXTLANG    = 22;       // draft-muks-dns-filtering-05
+    case FILTERCONTACT  = 23;       // draft-muks-dns-filtering-05
+    case FILTERORG      = 24;       // draft-muks-dns-filtering-05
+    case FILTERDB       = 25;       // draft-muks-dns-filtering-05
+    case SDE            = 26;       // draft-ietf-dnsop-structured-dns-error-27
     case UMBRELLAIDENT  = 20292;    // Not Implemented
     case DEVICEID       = 26946;    // Not Implemented
 
@@ -42,27 +49,34 @@ enum Opt: int
     {
         return match($this)
         {
-            self::NONE          => '',
-            self::LLQ           => 'LLQ',
-            self::UL            => 'UL',
-            self::NSID          => 'NSID',
-            self::DAU           => 'DAU',
-            self::DHU           => 'DHU',
-            self::N3U           => 'N3U',
-            self::ECS           => 'ECS',
-            self::EXPIRE        => 'EXPIRE',
-            self::COOKIE        => 'COOKIE',
-            self::KEEPALIVE     => 'KEEPALIVE',
-            self::PADDING       => 'PADDING',
-            self::CHAIN         => 'CHAIN',
-            self::KEYTAG        => 'KEYTAG',
-            self::EDE           => 'EDE',
-            self::CLIENTTAG     => 'CLIENTTAG',
-            self::SERVERTAG     => 'SERVERTAG',
-            self::RCHANNEL      => 'RCHANNEL',
-            self::ZONEVERSION   => 'ZONEVERSION',
-            self::UMBRELLAIDENT => 'UMBRELLAIDENT',
-            self::DEVICEID      => 'DEVICEID',
+            self::NONE           => '',
+            self::LLQ            => 'LLQ',
+            self::UL             => 'UL',
+            self::NSID           => 'NSID',
+            self::DAU            => 'DAU',
+            self::DHU            => 'DHU',
+            self::N3U            => 'N3U',
+            self::ECS            => 'ECS',
+            self::EXPIRE         => 'EXPIRE',
+            self::COOKIE         => 'COOKIE',
+            self::KEEPALIVE      => 'KEEPALIVE',
+            self::PADDING        => 'PADDING',
+            self::CHAIN          => 'CHAIN',
+            self::KEYTAG         => 'KEYTAG',
+            self::EDE            => 'EDE',
+            self::CLIENTTAG      => 'CLIENTTAG',
+            self::SERVERTAG      => 'SERVERTAG',
+            self::RCHANNEL       => 'RCHANNEL',
+            self::ZONEVERSION    => 'ZONEVERSION',
+            self::MQTYPEQUERY    => 'MQTYPE-QUERY',
+            self::MQTYPERESPONSE => 'MQTYPE-RESPONSE',
+            self::EDETEXTLANG    => 'EDE-EXTRA-TEXT-LANGUAGE',
+            self::FILTERCONTACT  => 'FILTERING-CONTACT',
+            self::FILTERORG      => 'FILTERING-ORGANIZATION',
+            self::FILTERDB       => 'FILTERING-DB',
+            self::SDE            => 'SDE',
+            self::UMBRELLAIDENT  => 'UMBRELLAIDENT',
+            self::DEVICEID       => 'DEVICEID',
         };
     }
 
@@ -89,21 +103,28 @@ enum Opt: int
     {
         return match($this)
         {
-            self::UL            => 'NetDNS2\RR\OPT\UL',
-            self::NSID          => 'NetDNS2\RR\OPT\NSID',
-            self::DAU           => 'NetDNS2\RR\OPT\DAU',
-            self::DHU           => 'NetDNS2\RR\OPT\DHU',
-            self::N3U           => 'NetDNS2\RR\OPT\N3U',
-            self::ECS           => 'NetDNS2\RR\OPT\ECS',
-            self::EXPIRE        => 'NetDNS2\RR\OPT\EXPIRE',
-            self::COOKIE        => 'NetDNS2\RR\OPT\COOKIE',
-            self::KEEPALIVE     => 'NetDNS2\RR\OPT\KEEPALIVE',
-            self::PADDING       => 'NetDNS2\RR\OPT\PADDING',
-            self::CHAIN         => 'NetDNS2\RR\OPT\CHAIN',
-            self::KEYTAG        => 'NetDNS2\RR\OPT\KEYTAG',
-            self::EDE           => 'NetDNS2\RR\OPT\EDE',
-            self::RCHANNEL      => 'NetDNS2\RR\OPT\RCHANNEL',
-            self::ZONEVERSION   => 'NetDNS2\RR\OPT\ZONEVERSION',
+            self::UL             => 'NetDNS2\RR\OPT\UL',
+            self::NSID           => 'NetDNS2\RR\OPT\NSID',
+            self::DAU            => 'NetDNS2\RR\OPT\DAU',
+            self::DHU            => 'NetDNS2\RR\OPT\DHU',
+            self::N3U            => 'NetDNS2\RR\OPT\N3U',
+            self::ECS            => 'NetDNS2\RR\OPT\ECS',
+            self::EXPIRE         => 'NetDNS2\RR\OPT\EXPIRE',
+            self::COOKIE         => 'NetDNS2\RR\OPT\COOKIE',
+            self::KEEPALIVE      => 'NetDNS2\RR\OPT\KEEPALIVE',
+            self::PADDING        => 'NetDNS2\RR\OPT\PADDING',
+            self::CHAIN          => 'NetDNS2\RR\OPT\CHAIN',
+            self::KEYTAG         => 'NetDNS2\RR\OPT\KEYTAG',
+            self::EDE            => 'NetDNS2\RR\OPT\EDE',
+            self::RCHANNEL       => 'NetDNS2\RR\OPT\RCHANNEL',
+            self::ZONEVERSION    => 'NetDNS2\RR\OPT\ZONEVERSION',
+            self::MQTYPEQUERY    => 'NetDNS2\RR\OPT\MQTYPE',
+            self::MQTYPERESPONSE => 'NetDNS2\RR\OPT\MQTYPE',
+            self::EDETEXTLANG    => 'NetDNS2\RR\OPT\EDETEXTLANG',
+            self::FILTERCONTACT  => 'NetDNS2\RR\OPT\FILTERCONTACT',
+            self::FILTERORG      => 'NetDNS2\RR\OPT\FILTERORG',
+            self::FILTERDB       => 'NetDNS2\RR\OPT\FILTERDB',
+            self::SDE            => 'NetDNS2\RR\OPT\SDE',
             default             => ''
         };
     }

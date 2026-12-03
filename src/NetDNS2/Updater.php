@@ -16,11 +16,21 @@ namespace NetDNS2;
  * register the auto-load function
  *
  */
-spl_autoload_register(function($_class)
+spl_autoload_register(function(string $_class): void
 {
-    if (strncmp($_class, 'NetDNS2', 7) == 0)
+    if (strncmp($_class, 'NetDNS2\\', 8) != 0)
     {
-        require_once \str_replace('\\', DIRECTORY_SEPARATOR, $_class) . '.php';
+        return;
+    }
+
+    //
+    // only ever load from the library's own directory, and treat a missing file as "not ours"
+    //
+    $file = __DIR__ . DIRECTORY_SEPARATOR . \str_replace('\\', DIRECTORY_SEPARATOR, substr($_class, 8)) . '.php';
+
+    if (is_file($file) == true)
+    {
+        require_once $file;
     }
 });
 
@@ -75,9 +85,21 @@ final class Updater extends \NetDNS2\Client
      */
     private function checkName(string $_name): void
     {
-        if (preg_match('/' . preg_quote(strval($this->m_packet->question[0]->qname), '/') . '$/', $_name) !== 1)
+        $zone = strval($this->m_packet->question[0]->qname);
+
+        //
+        // compare the labels the encoder will emit (it splits on unescaped periods), not the raw string: a name with an
+        // empty label or an escaped period can end with the zone string and still be a different name on the wire. the
+        // name must be the zone itself or a subdomain of it, on label boundaries. names are case-insensitive, and a
+        // trailing (unescaped) period only marks a fully qualified name.
+        //
+        $name_labels = preg_split('/(?<!\\\\)\./', strtolower(strval(preg_replace('/(?<!\\\\)\.$/', '', $_name))));
+        $zone_labels = preg_split('/(?<!\\\\)\./', strtolower(strval(preg_replace('/(?<!\\\\)\.$/', '', $zone))));
+
+        if ( ($name_labels === false) || ($zone_labels === false) || (in_array('', $name_labels, true) == true) ||
+            (count($name_labels) < count($zone_labels)) || (array_slice($name_labels, -count($zone_labels)) !== $zone_labels) )
         {
-            throw new \NetDNS2\Exception(sprintf('name %s does not match zone name %s.', $_name, $this->m_packet->question[0]->qname), \NetDNS2\ENUM\Error::INT_INVALID_PACKET);
+            throw new \NetDNS2\Exception(sprintf('name %s does not match zone name %s.', $_name, $zone), \NetDNS2\ENUM\Error::INT_INVALID_PACKET);
         }
     }
 
@@ -406,6 +428,11 @@ final class Updater extends \NetDNS2\Client
         $p = clone $this->m_packet;
 
         //
+        // the header is an object, so give the copy its own; otherwise the counts set below would change the long-lived packet
+        //
+        $p->header = clone $this->m_packet->header;
+
+        //
         // check for an authentication method; either TSIG or SIG
         //
         if ( (($this->auth_signature instanceof \NetDNS2\RR\TSIG) == true) || (($this->auth_signature instanceof \NetDNS2\RR\SIG) == true) )
@@ -446,44 +473,39 @@ final class Updater extends \NetDNS2\Client
         $this->checkServers(\NetDNS2\Client::RESOLV_CONF);
 
         //
-        // check for an authentication method; either TSIG or SIG
+        // build the message from a copy; packet() adds the signature to the copy and updates the counts, so the signature
+        // never accumulates in the long-lived packet.
         //
-        if ( (($this->auth_signature instanceof \NetDNS2\RR\TSIG) == true) || (($this->auth_signature instanceof \NetDNS2\RR\SIG) == true) )
-        {
-            $this->m_packet->additional[] = clone $this->auth_signature;
-        }
-
-        //
-        // update the counts
-        //
-        $this->m_packet->header->qdcount = count($this->m_packet->question);
-        $this->m_packet->header->ancount = count($this->m_packet->answer);
-        $this->m_packet->header->nscount = count($this->m_packet->authority);
-        $this->m_packet->header->arcount = count($this->m_packet->additional);
+        $p = $this->packet();
 
         //
         // make sure we have some data to send
         //
-        if ( ($this->m_packet->header->qdcount == 0) || ($this->m_packet->header->nscount == 0) )
+        if ( ($p->header->qdcount == 0) || ($p->header->nscount == 0) )
         {
             throw new \NetDNS2\Exception('invalid or empty packet data provided.', \NetDNS2\ENUM\Error::INT_INVALID_PACKET);
         }
 
-        //
-        // send the packet and get back the response
-        //
-        $_response = $this->sendPacket($this->m_packet, $this->use_tcp);
+        try
+        {
+            //
+            // send the packet and get back the response
+            //
+            $_response = $this->sendPacket($p, $this->use_tcp);
+
+        } finally
+        {
+            //
+            // clear the name compression cache
+            //
+            \NetDNS2\Data::$compressed = [];
+        }
 
         //
-        // clear the internal packet so if we make another request, we don't have
-        // old data being sent.
+        // the request worked: clear the internal packet so the next request starts empty. after a failure the queued
+        // records are kept, so the same request can be sent again; the signature only ever goes on the copy.
         //
         $this->m_packet->reset();
-
-        //
-        // clear the name compression cache
-        //
-        \NetDNS2\Data::$compressed = [];
 
         //
         // for updates, we just need to know it worked- we don't actualy need to

@@ -79,7 +79,10 @@ final class SRV extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least 6 octets of priority, weight and port and at least the root label of the target
+        //
+        if ($this->rdlength < 7)
         {
             return false;
         }

@@ -33,6 +33,7 @@ namespace NetDNS2\RR;
  * @property int $z
  * @property int $do
  * @property int $co
+ * @property list<\NetDNS2\RR\OPT> $options
  */
 class OPT extends \NetDNS2\RR
 {
@@ -75,6 +76,21 @@ class OPT extends \NetDNS2\RR
      * the CO bit used for compact denial of existence - RFC9824
      */
     protected int $co;
+
+    /**
+     * the options that followed the first one in a record read from the wire, in the order received; the record itself is
+     * the first option (see allOptions())
+     *
+     * @var list<\NetDNS2\RR\OPT>
+     */
+    protected array $options = [];
+
+    /**
+     * the code and data of each option after the first, as read from the wire; turned into $options by generate_edns()
+     *
+     * @var list<array{0:int,1:string}>
+     */
+    private array $m_raw_options = [];
 
     /**
      * Constructor - builds a new \NetDNS2\RR\OPT object; normally you wouldn't call this directly, but OPT RR's are a little different
@@ -127,20 +143,99 @@ class OPT extends \NetDNS2\RR
      */
     public function generate_edns(\NetDNS2\Packet &$_packet): \NetDNS2\RR\OPT
     {
+        //
+        // the first option decides the class of the record, as it always has; every option after it becomes its own object
+        // in $options
+        //
+        $opt = $this->convert($_packet);
+
+        foreach($this->m_raw_options as $raw)
+        {
+            $o = new \NetDNS2\RR\OPT();
+
+            $o->name           = $this->name;
+            $o->type           = $this->type;
+            $o->class          = $this->class;
+            $o->ttl            = $this->ttl;
+            $o->udp_length     = $this->udp_length;
+            $o->extended_rcode = $this->extended_rcode;
+            $o->version        = $this->version;
+            $o->z              = $this->z;
+            $o->do             = $this->do;
+            $o->co             = $this->co;
+
+            $o->option_code    = \NetDNS2\ENUM\EDNS\Opt::tryFrom($raw[0]) ?? \NetDNS2\ENUM\EDNS\Opt::NONE;
+            $o->option_length  = strlen($raw[1]);
+            $o->option_data    = ($o->option_code == \NetDNS2\ENUM\EDNS\Opt::NONE) ? pack('nn', $raw[0], strlen($raw[1])) . $raw[1] : $raw[1];
+            $o->rdata          = pack('nn', $raw[0], strlen($raw[1])) . $raw[1];
+            $o->rdlength       = strlen($o->rdata);
+
+            $opt->options[]    = ($o->option_code == \NetDNS2\ENUM\EDNS\Opt::NONE) ? $o : $o->convert($_packet);
+        }
+
+        $this->m_raw_options = [];
+        $opt->m_raw_options  = [];
+
+        return $opt;
+    }
+
+    /**
+     * every option in the record, in the order received: the record itself, then $options
+     *
+     * @return list<\NetDNS2\RR\OPT>
+     */
+    public function allOptions(): array
+    {
+        return array_merge([ $this ], $this->options);
+    }
+
+    /**
+     * return this option as an object of the class for its option code; an option the library doesn't implement, or one
+     * whose data doesn't parse, stays a generic OPT object
+     */
+    private function convert(\NetDNS2\Packet &$_packet): \NetDNS2\RR\OPT
+    {
+        $class = $this->option_code->class();
+
+        if (strlen($class) == 0)
+        {
+            return $this;
+        }
+
         /**
           * @var \NetDNS2\RR\OPT $opt
           */
-        $opt = new ($this->option_code->class())();
+        $opt = new ($class)();
 
-        $opt->name          = $this->name;
-        $opt->type          = $this->type;
-        $opt->class         = $this->class;
+        $opt->name           = $this->name;
+        $opt->type           = $this->type;
+        $opt->class          = $this->class;
+        $opt->ttl            = $this->ttl;
+        $opt->udp_length     = $this->udp_length;
+        $opt->rdlength       = $this->rdlength;
+        $opt->rdata          = $this->rdata;
+        $opt->extended_rcode = $this->extended_rcode;
+        $opt->version        = $this->version;
+        $opt->z              = $this->z;
+        $opt->do             = $this->do;
+        $opt->co             = $this->co;
 
-        $opt->option_code   = $this->option_code;
-        $opt->option_length = $this->option_length;
-        $opt->option_data   = $this->option_data;
+        $opt->option_code    = $this->option_code;
+        $opt->option_length  = $this->option_length;
+        $opt->option_data    = $this->option_data;
+        $opt->m_raw_options  = $this->m_raw_options;
 
-        $opt->rrSet($_packet);
+        try
+        {
+            if ($opt->rrSet($_packet) == false)
+            {
+                return $this;
+            }
+
+        } catch (\NetDNS2\Exception $e)
+        {
+            return $this;
+        }
 
         return $opt;
     }
@@ -183,25 +278,59 @@ class OPT extends \NetDNS2\RR
         //
         // parse the data, if there is any
         //
-        if ($this->rdlength > 0)
+        $this->m_raw_options = [];
+
+        $offset = 0;
+
+        while($offset < $this->rdlength)
         {
             //
-            // unpack the code and length
+            // an option is a 2 octet code, a 2 octet length, and that many octets of data, all inside the record
             //
-            $val = unpack('ny/nz', $this->rdata);
+            if (($offset + 4) > $this->rdlength)
+            {
+                return false;
+            }
+
+            $val = unpack('ny/nz', $this->rdata, $offset);
             if ($val === false)
             {
                 return false;
             }
 
-            list('y' => $option_code, 'z' => $this->option_length) = (array)$val;
+            list('y' => $code, 'z' => $length) = (array)$val;
 
-            $this->option_code = \NetDNS2\ENUM\EDNS\Opt::set($option_code);
+            if (($offset + 4 + $length) > $this->rdlength)
+            {
+                return false;
+            }
+
+            $data    = substr($this->rdata, $offset + 4, $length);
+            $first   = ($offset == 0);
+            $offset += 4 + $length;
 
             //
-            // copy out the data based on the length
+            // the first option is this record's own; the rest are turned into objects by generate_edns()
             //
-            $this->option_data = substr($this->rdata, 4);
+            if ($first == true)
+            {
+                $this->option_code   = \NetDNS2\ENUM\EDNS\Opt::tryFrom($code) ?? \NetDNS2\ENUM\EDNS\Opt::NONE;
+                $this->option_length = $length;
+                $this->option_data   = $data;
+
+                //
+                // an option code with no case (or code 0) is kept whole, header included; rrGet() writes a NONE option's
+                // data back as it is
+                //
+                if ($this->option_code == \NetDNS2\ENUM\EDNS\Opt::NONE)
+                {
+                    $this->option_data = pack('nn', $code, $length) . $data;
+                }
+
+            } else
+            {
+                $this->m_raw_options[] = [ $code, $data ];
+            }
         }
 
         return true;
@@ -251,18 +380,27 @@ class OPT extends \NetDNS2\RR
         //
         if ( ($this->option_code == \NetDNS2\ENUM\EDNS\Opt::NONE) && (strlen($this->option_data) > 0) )
         {
-            $_packet->offset += strlen($this->option_data);
+            $data = $this->option_data;
 
-            return $this->option_data;
-        }
-
-        if ($this->option_code == \NetDNS2\ENUM\EDNS\Opt::NONE)
+        } elseif ($this->option_code == \NetDNS2\ENUM\EDNS\Opt::NONE)
         {
-            return '';
+            $data = '';
+
+        } else
+        {
+            $data = pack('nn', $this->option_code->value, $this->option_length) . $this->option_data;
         }
 
-        $_packet->offset += strlen($this->option_data) + 4;
+        //
+        // then the options that followed the first one, in the order they were received
+        //
+        foreach($this->options as $o)
+        {
+            $data .= $o->packOption();
+        }
 
-        return pack('nn', $this->option_code->value, $this->option_length) . $this->option_data;
+        $_packet->offset += strlen($data);
+
+        return $data;
     }
 }

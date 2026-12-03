@@ -19,7 +19,7 @@ enum Digest: int
     case RES                = 0;    // RFC 3658
     case SHA1               = 1;    // RFC 3658
     case SHA256             = 2;    // RFC 4509
-    case ECCGOST            = 3;    // RFC 5933 - Deprecated
+    case ECCGOST            = 3;    // RFC 5933 - Deprecated; MUST NOT be used to sign or validate (IANA, 2025-11)
     case SHA384             = 4;    // RFC 6605
     case ECCGOST12          = 5;    // RFC 9558
     case SM2SM3             = 6;    // RFC 9563

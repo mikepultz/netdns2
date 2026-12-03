@@ -46,6 +46,39 @@ namespace NetDNS2;
 abstract class RR implements \Stringable
 {
     /**
+     * RR types whose embedded RDATA domain names are down-cased when forming the RFC 4034
+     * §6.2 canonical signed data (the fixed list from RFC 4034, per RFC 6840 §5.1 not to be
+     * extended to newer types). Used by canonicalRdata().
+     *
+     * @var array<int,\NetDNS2\ENUM\RR\Type>
+     */
+    private const RFC4034_LOWERCASE_TYPES = [
+
+        \NetDNS2\ENUM\RR\Type::NS,
+        \NetDNS2\ENUM\RR\Type::MD,
+        \NetDNS2\ENUM\RR\Type::MF,
+        \NetDNS2\ENUM\RR\Type::CNAME,
+        \NetDNS2\ENUM\RR\Type::SOA,
+        \NetDNS2\ENUM\RR\Type::MB,
+        \NetDNS2\ENUM\RR\Type::MG,
+        \NetDNS2\ENUM\RR\Type::MR,
+        \NetDNS2\ENUM\RR\Type::PTR,
+        \NetDNS2\ENUM\RR\Type::MINFO,
+        \NetDNS2\ENUM\RR\Type::MX,
+        \NetDNS2\ENUM\RR\Type::RP,
+        \NetDNS2\ENUM\RR\Type::AFSDB,
+        \NetDNS2\ENUM\RR\Type::RT,
+        \NetDNS2\ENUM\RR\Type::SIG,
+        \NetDNS2\ENUM\RR\Type::PX,
+        \NetDNS2\ENUM\RR\Type::NXT,
+        \NetDNS2\ENUM\RR\Type::NAPTR,
+        \NetDNS2\ENUM\RR\Type::KX,
+        \NetDNS2\ENUM\RR\Type::SRV,
+        \NetDNS2\ENUM\RR\Type::DNAME,
+        \NetDNS2\ENUM\RR\Type::A6,
+    ];
+
+    /**
      * The name of the resource record
      */
     public \NetDNS2\Data\Domain $name;
@@ -182,7 +215,10 @@ abstract class RR implements \Stringable
             break;
             case 'NetDNS2\Data\Text':
             {
-                $this->$_name = new \NetDNS2\Data\Text($_value);
+                //
+                // a string assigned by the caller may be written in its quoted form; take the quotes off, as before
+                //
+                $this->$_name = new \NetDNS2\Data\Text((is_string($_value) == true) ? trim($_value, '"') : $_value);
             }
             break;
             case 'NetDNS2\Data\IPv4':
@@ -239,7 +275,23 @@ abstract class RR implements \Stringable
      */
     public function __toString(): string
     {
-        return strval($this->name) . '. ' . $this->ttl . ' ' . $this->class->label() . ' ' . $this->type->label() . ' ' . $this->rrToString();
+        return strval($this->name) . '. ' . $this->ttl . ' ' . $this->class->label() . ' ' . $this->typeLabel() . ' ' . $this->rrToString();
+    }
+
+    /**
+     * returns the RR type number as it appears on the wire
+     */
+    public function typeValue(): int
+    {
+        return $this->type->value;
+    }
+
+    /**
+     * returns the RR type mnemonic, or the RFC 3597 TYPEnnn form for a type with no mnemonic
+     */
+    public function typeLabel(): string
+    {
+        return $this->type->label();
     }
 
     /**
@@ -250,7 +302,91 @@ abstract class RR implements \Stringable
      */
     public static function formatString(string $_string): string
     {
-        return '"' . str_replace('"', '\"', trim($_string, '"')) . '"';
+        return '"' . self::escapeString($_string) . '"';
+    }
+
+    /**
+     * escape a character-string for the text form (RFC 1035 section 5.1): a quote or backslash, and any character in
+     * $_extra, gets a backslash, and a control character (below 0x20, or 0x7f) is written as \DDD, so the text holds
+     * no line breaks and parses back to the same octets. octets of 0x80 and above (UTF-8 text) are left as they are.
+     *
+     * @param string $_string the string to escape
+     * @param string $_extra  more characters to escape with a backslash
+     *
+     */
+    public static function escapeString(string $_string, string $_extra = ''): string
+    {
+        $out = '';
+        $len = strlen($_string);
+
+        for($i=0; $i<$len; $i++)
+        {
+            $c = ord($_string[$i]);
+
+            if ( ($c < 0x20) || ($c == 0x7f) )
+            {
+                $out .= sprintf('\\%03d', $c);
+
+            } elseif ( ($c == 0x22) || ($c == 0x5c) || (strpos($_extra, $_string[$i]) !== false) )
+            {
+                $out .= '\\' . $_string[$i];
+
+            } else
+            {
+                $out .= $_string[$i];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * split a line of text into tokens on whitespace outside of quotes; a quoted string stays one token, with its quotes
+     * and escapes, so its spacing is kept exactly
+     *
+     * @return list<string>
+     */
+    protected static function tokenize(string $_line): array
+    {
+        $tokens = [];
+        $token  = '';
+        $quoted = false;
+        $len    = strlen($_line);
+
+        for($i=0; $i<$len; $i++)
+        {
+            $c = $_line[$i];
+
+            if ($c == '\\')
+            {
+                $token .= substr($_line, $i, 2);
+                $i++;
+
+            } elseif ($c == '"')
+            {
+                $token .= $c;
+                $quoted = ($quoted == false);
+
+            } elseif ( ($quoted == false) && (ctype_space($c) == true) )
+            {
+                if (strlen($token) > 0)
+                {
+                    $tokens[] = $token;
+                    $token    = '';
+                }
+
+            } else
+            {
+                $token .= $c;
+            }
+        }
+
+        if (strlen($token) > 0)
+        {
+            $tokens[] = $token;
+        }
+
+        return $tokens;
     }
 
     /**
@@ -264,49 +400,23 @@ abstract class RR implements \Stringable
     protected function buildString(array $_chunks): array
     {
         $data = [];
-        $c = 0;
-        $in = false;
 
+        //
+        // tokenize() keeps a quoted string in one chunk; drop the quotes and undo the escapes (\X and \DDD)
+        //
         foreach($_chunks as $r)
         {
-            $r = trim($r);
             if (strlen($r) == 0)
             {
                 continue;
             }
 
-            if ( ($r[0] == '"') && ($r[strlen($r) - 1] == '"') && ($r[strlen($r) - 2] != '\\') )
+            if ( (strlen($r) >= 2) && ($r[0] == '"') && ($r[strlen($r) - 1] == '"') )
             {
-                $data[$c] = $r;
-                ++$c;
-                $in = false;
-
-            } elseif ($r[0] == '"')
-            {
-                $data[$c] = $r;
-                $in = true;
-
-            } elseif ( ($r[strlen($r) - 1] == '"') && ($r[strlen($r) - 2] != '\\') )
-            {
-                $data[$c] .= ' ' . $r;
-                ++$c;
-                $in = false;
-
-            } else
-            {
-                if ($in == true)
-                {
-                    $data[$c] .= ' ' . $r;
-                } else
-                {
-                    $data[$c++] = $r;
-                }
+                $r = substr($r, 1, -1);
             }
-        }
 
-        foreach($data as $index => $string)
-        {
-            $data[$index] = str_replace('\"', '"', trim($string, '"'));
+            $data[] = \NetDNS2\Data::unescapeLabel($r);
         }
 
         return $data;
@@ -328,9 +438,21 @@ abstract class RR implements \Stringable
         $this->name = new \NetDNS2\Data\Domain(\NetDNS2\Data::DATA_TYPE_RFC1035, $_packet, $_packet->offset);
 
         //
+        // the type, class, ttl and rdlength take 10 octets after the variable-length name; make sure they are all
+        // there before reading them
+        //
+        if (($_packet->offset + 10) > $_packet->rdlength)
+        {
+            return false;
+        }
+
+        //
         // unpack the RR details
         //
-        $this->type = \NetDNS2\ENUM\RR\Type::set(ord($_packet->rdata[$_packet->offset++]) << 8 | ord($_packet->rdata[$_packet->offset++]));
+        //
+        // a type number with no case is read as UNKNOWN; \NetDNS2\RR\UNKNOWN keeps the number itself
+        //
+        $this->type = \NetDNS2\ENUM\RR\Type::tryFrom(ord($_packet->rdata[$_packet->offset++]) << 8 | ord($_packet->rdata[$_packet->offset++])) ?? \NetDNS2\ENUM\RR\Type::UNKNOWN;
         $class      = ord($_packet->rdata[$_packet->offset++]) << 8 | ord($_packet->rdata[$_packet->offset++]);
         $this->ttl  = ord($_packet->rdata[$_packet->offset++]) << 24 | ord($_packet->rdata[$_packet->offset++]) << 16 |
                         ord($_packet->rdata[$_packet->offset++]) << 8 | ord($_packet->rdata[$_packet->offset++]);
@@ -399,10 +521,14 @@ abstract class RR implements \Stringable
 
         } else
         {
-            $data .= pack('nnN', $this->type->value, $this->class->value, $this->ttl);
+            $data .= pack('nnN', $this->typeValue(), $this->class->value, $this->ttl);
         }
 
-        $_packet->offset += 8;
+        //
+        // TYPE (2), CLASS (2), TTL (4) and RDLENGTH (2) all precede the RDATA; count them before rrGet() runs, so names
+        // inside the RDATA enter the compression table at their real offsets
+        //
+        $_packet->offset += 10;
 
         //
         // get the RR specific details
@@ -410,6 +536,14 @@ abstract class RR implements \Stringable
         if ($this->rdlength != -1)
         {
             $rdata = $this->rrGet($_packet);
+        }
+
+        //
+        // RDLENGTH is a 16-bit field
+        //
+        if (strlen($rdata) > 65535)
+        {
+            throw new \NetDNS2\Exception('rdata exceeds the 65535 octet limit.', \NetDNS2\ENUM\Error::INT_INVALID_PACKET);
         }
 
         //
@@ -423,8 +557,6 @@ abstract class RR implements \Stringable
             $data .= pack('n', 0);
         }
 
-        $_packet->offset += 2;
-
         return $data;
     }
 
@@ -434,10 +566,24 @@ abstract class RR implements \Stringable
      * Domain names are uncompressed and lowercase; no compression pointers are used.
      * Called by \NetDNS2\DNSSEC\Validator to reconstruct the RRSIG signed-data block.
      *
+     * With $_received, a record read from the wire returns the RDATA exactly as it was received, unless its type is one
+     * whose RDATA names may arrive compressed or in mixed case (the RFC 4034 section 6.2 list); those are re-encoded.
+     *
      * @throws \NetDNS2\Exception
      */
-    public function canonicalRdata(): string
+    public function canonicalRdata(bool $_received = false): string
     {
+        //
+        // RDATA of any other type has no compressed names and is signed exactly as sent, so the received octets are the
+        // signed octets; re-encoding them could turn an altered record back into the signed form
+        //
+        $canonicalize = in_array($this->type, self::RFC4034_LOWERCASE_TYPES, true);
+
+        if ( ($_received == true) && ($canonicalize == false) && ($this->rdlength > 0) && (strlen($this->rdata) == $this->rdlength) )
+        {
+            return $this->rdata;
+        }
+
         //
         // clear the compression table so no pointers can form; set the offset high
         // enough (>= 0x4000) that encode_rfc1035() never stores new entries, ensuring
@@ -448,7 +594,24 @@ abstract class RR implements \Stringable
         $tmp         = new \NetDNS2\Packet();
         $tmp->offset = 0x4000;
 
-        return $this->rrGet($tmp);
+        //
+        // RFC 4034 §6.2 (as clarified by RFC 6840 §5.1): domain names embedded in the RDATA
+        // of this specific, fixed set of RR types are down-cased when forming the canonical
+        // signed data. the list is NOT extended to newer types (RRSIG, NSEC, etc. keep
+        // case), so we gate the down-casing on the type rather than applying it blindly.
+        //
+        \NetDNS2\Data::$canonicalize = $canonicalize;
+
+        try
+        {
+            $data = $this->rrGet($tmp);
+
+        } finally
+        {
+            \NetDNS2\Data::$canonicalize = false;
+        }
+
+        return $data;
     }
 
     /**
@@ -478,6 +641,7 @@ abstract class RR implements \Stringable
         // out what type it is, and then pass it to the real constructor for parsing.
         //
         $offset = $_packet->offset;
+        $start  = $offset;
 
         //
         // expand the name
@@ -485,14 +649,38 @@ abstract class RR implements \Stringable
         $name = new \NetDNS2\Data\Domain(\NetDNS2\Data::DATA_TYPE_RFC1035, $_packet, $offset);
 
         //
+        // the fixed part of the RR (type, class, ttl, rdlength) has to fit after the name
+        //
+        if (($offset + 10) > $_packet->rdlength)
+        {
+            throw new \NetDNS2\Exception('failed to parse resource record: packet too small.', \NetDNS2\ENUM\Error::INT_INVALID_PACKET);
+        }
+
+        //
         // unpack the RR type
         //
         $type = ord($_packet->rdata[$offset++]) << 8 | ord($_packet->rdata[$offset++]);
 
-        /**
-          * @var \NetDNS2\RR $o
-          */
-        $o = new (\NetDNS2\ENUM\RR\Type::set($type)->class())($_packet);
+        //
+        // a record whose RDATA holds a value this library does not know (an algorithm, a digest type) is kept as an
+        // RFC 3597 unknown record instead of failing the whole message; a malformed record still fails. OPT records
+        // carry the EDNS state and are never replaced.
+        //
+        try
+        {
+            $o = self::create($type, $_packet);
+
+        } catch (\NetDNS2\Exception $e)
+        {
+            if ( ($e->getCode() != \NetDNS2\ENUM\Error::INT_INVALID_ENUM->value) || ($type == \NetDNS2\ENUM\RR\Type::OPT->value) )
+            {
+                throw $e;
+            }
+
+            $_packet->offset = $start;
+
+            $o = new \NetDNS2\RR\UNKNOWN($_packet);
+        }
 
         //
         // increment the offset for the full object length; the underlying object doesn't increment
@@ -500,20 +688,57 @@ abstract class RR implements \Stringable
         $_packet->offset += $o->rdlength;
 
         //
+        // a TSIG is verified over the message as received, up to the start of the record
+        //
+        if ($o instanceof \NetDNS2\RR\TSIG)
+        {
+            $o->message_offset = $start;
+        }
+
+        //
         // if it's an EDNS OPT object, then covert it so we can parse the values properly
         //
-        if ($o->type == \NetDNS2\ENUM\RR\Type::OPT)
+        if ($o instanceof \NetDNS2\RR\OPT)
         {
-            /**
-             * @var \NetDNS2\RR\OPT $o
-             */
-            if ($o->option_code != \NetDNS2\ENUM\EDNS\Opt::NONE)
-            {
-                $o = $o->generate_edns($_packet);
-            }
+            $o = $o->generate_edns($_packet);
         }
 
         return clone $o;
+    }
+
+    /**
+     * returns a new record object for a type number: the type's own class, or \NetDNS2\RR\UNKNOWN for a number with no
+     * class here (RFC 3597)
+     *
+     * @throws \NetDNS2\Exception
+     */
+    private static function create(int $_type, ?\NetDNS2\Packet $_packet = null): \NetDNS2\RR
+    {
+        $known = \NetDNS2\ENUM\RR\Type::tryFrom($_type);
+
+        if ( (is_null($known) == false) && ($known != \NetDNS2\ENUM\RR\Type::UNKNOWN) )
+        {
+            try
+            {
+                $class = $known->class();
+
+            } catch (\NetDNS2\Exception $e)
+            {
+                if ($e->getCode() != \NetDNS2\ENUM\Error::INT_INVALID_TYPE->value)
+                {
+                    throw $e;
+                }
+
+                $class = null;
+            }
+
+            if (is_null($class) == false)
+            {
+                return new $class($_packet);
+            }
+        }
+
+        return new \NetDNS2\RR\UNKNOWN($_packet, $_type);
     }
 
     /**
@@ -554,15 +779,15 @@ abstract class RR implements \Stringable
         }
 
         $name  = '';
-        $type  = \NetDNS2\ENUM\RR\Type::set('SOA');
+        $type  = \NetDNS2\ENUM\RR\Type::SOA->value;
         $class = \NetDNS2\ENUM\RR\Classes::set('IN');
         $ttl   = 86400;
 
         //
-        // split the line by spaces
+        // split the line on whitespace, keeping quoted strings whole
         //
-        $values = preg_split('/[\s]+/', $_line);
-        if ( ($values === false) || (count((array)$values) < 3) )
+        $values = self::tokenize($_line);
+        if (count($values) < 3)
         {
             throw new \NetDNS2\Exception('failed to parse config: minimum of name, type and rdata required.', \NetDNS2\ENUM\Error::INT_PARSE_ERROR);
         }
@@ -590,8 +815,9 @@ abstract class RR implements \Stringable
                 }
                 break;
                 case (\NetDNS2\ENUM\RR\Type::exists(strval($value)) == true):
+                case (preg_match('/^TYPE\d{1,5}$/i', strval($value)) === 1):
                 {
-                    $type = \NetDNS2\ENUM\RR\Type::set(array_shift($values) ?? '');
+                    $type = \NetDNS2\ENUM\RR\Type::valueOf(array_shift($values) ?? '');
                     break 2;
                 }
                 default:
@@ -601,10 +827,7 @@ abstract class RR implements \Stringable
             }
         }
 
-        /**
-          * @var \NetDNS2\RR $o
-          */
-        $o = new ($type->class());
+        $o = self::create($type);
 
         //
         // set the parsed values

@@ -97,7 +97,10 @@ final class ZONEMD extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least 6 octets of serial, scheme and hash algorithm
+        //
+        if ($this->rdlength < 6)
         {
             return false;
         }

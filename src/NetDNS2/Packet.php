@@ -107,10 +107,12 @@ class Packet implements \Stringable
     public function get(): string
     {
         //
-        // clear name compression class first
+        // clear name compression class first, and rewind the offset: the compression table records absolute offsets, so
+        // a second get() on the same packet must start counting from zero again.
         //
         \NetDNS2\Data::$compressed  = [];
         \NetDNS2\Data::$no_compress = false;
+        $this->offset               = 0;
 
         $data = $this->header->get($this);
 

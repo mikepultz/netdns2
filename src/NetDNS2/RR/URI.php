@@ -60,7 +60,7 @@ final class URI extends \NetDNS2\RR
     {
         $this->priority = intval($this->sanitize(array_shift($_rdata)));
         $this->weight   = intval($this->sanitize(array_shift($_rdata)));
-        $this->target   = new \NetDNS2\Data\Text($this->sanitize(array_shift($_rdata)));
+        $this->target   = new \NetDNS2\Data\Text($this->buildString($_rdata)[0] ?? '');
 
         return true;
     }
@@ -70,7 +70,10 @@ final class URI extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least 4 octets of priority and weight
+        //
+        if ($this->rdlength < 4)
         {
             return false;
         }

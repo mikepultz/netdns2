@@ -51,13 +51,16 @@ final class TSIG extends \NetDNS2\RR
     /**
      * TSIG Algorithm Identifiers
      */
-    public const HMAC_MD5       = 'hmac-md5.sig-alg.reg.int';   // RFC 2845, required
-    public const GSS_TSIG       = 'gss-tsig';                   // unsupported, optional
-    public const HMAC_SHA1      = 'hmac-sha1';                  // RFC 4635, required
-    public const HMAC_SHA224    = 'hmac-sha224';                // RFC 4635, optional
-    public const HMAC_SHA256    = 'hmac-sha256';                // RFC 4635, required
-    public const HMAC_SHA384    = 'hmac-sha384';                // RFC 4635, optional
-    public const HMAC_SHA512    = 'hmac-sha512';                // RFC 4635, optional
+    public const HMAC_MD5           = 'hmac-md5.sig-alg.reg.int';   // RFC 2845, required
+    public const GSS_TSIG           = 'gss-tsig';                   // unsupported, optional
+    public const HMAC_SHA1          = 'hmac-sha1';                  // RFC 4635, required
+    public const HMAC_SHA224        = 'hmac-sha224';                // RFC 4635, optional
+    public const HMAC_SHA256        = 'hmac-sha256';                // RFC 4635, required
+    public const HMAC_SHA256_128    = 'hmac-sha256-128';            // RFC 8945, optional (truncated)
+    public const HMAC_SHA384        = 'hmac-sha384';                // RFC 4635, optional
+    public const HMAC_SHA384_192    = 'hmac-sha384-192';            // RFC 8945, optional (truncated)
+    public const HMAC_SHA512        = 'hmac-sha512';                // RFC 4635, optional
+    public const HMAC_SHA512_256    = 'hmac-sha512-256';            // RFC 8945, optional (truncated)
 
     /**
      * the map of hash values to names
@@ -66,12 +69,28 @@ final class TSIG extends \NetDNS2\RR
      */
     public static array $hash_algorithms = [
 
-        self::HMAC_MD5      => 'md5',
-        self::HMAC_SHA1     => 'sha1',
-        self::HMAC_SHA224   => 'sha224',
-        self::HMAC_SHA256   => 'sha256',
-        self::HMAC_SHA384   => 'sha384',
-        self::HMAC_SHA512   => 'sha512'
+        self::HMAC_MD5          => 'md5',
+        self::HMAC_SHA1         => 'sha1',
+        self::HMAC_SHA224       => 'sha224',
+        self::HMAC_SHA256       => 'sha256',
+        self::HMAC_SHA256_128   => 'sha256',
+        self::HMAC_SHA384       => 'sha384',
+        self::HMAC_SHA384_192   => 'sha384',
+        self::HMAC_SHA512       => 'sha512',
+        self::HMAC_SHA512_256   => 'sha512'
+    ];
+
+    /**
+     * the truncated TSIG variants (RFC 8945) and their fixed MAC length in octets; the MAC
+     * is the leftmost N octets of the full HMAC
+     *
+     * @var array<string,int>
+     */
+    public static array $mac_truncation = [
+
+        self::HMAC_SHA256_128   => 16,
+        self::HMAC_SHA384_192   => 24,
+        self::HMAC_SHA512_256   => 32
     ];
 
     /**
@@ -97,7 +116,7 @@ final class TSIG extends \NetDNS2\RR
     /**
      * the digest data
      */
-    protected string $mac;
+    protected string $mac = '';
 
     /**
      * the original id of the request
@@ -122,7 +141,13 @@ final class TSIG extends \NetDNS2\RR
     /**
      * the key to use for signing - passed in, not included in the rdata
      */
-    protected string $key;
+    protected string $key = '';
+
+    /**
+     * where this record starts in the message it was read from, or -1 for a record that was not read from the wire; used by
+     * verify() to check the MAC over the message as received
+     */
+    public int $message_offset = -1;
 
     /**
       * builds a new instance of a TSIG object directly
@@ -212,6 +237,11 @@ final class TSIG extends \NetDNS2\RR
         //
         // unpack time, fudge and mac_size
         //
+        if (strlen($this->rdata) < ($offset + 10))
+        {
+            return false;
+        }
+
         $val = unpack('nw/Nx/ny/nz', $this->rdata, $offset);
         if ($val === false)
         {
@@ -222,13 +252,15 @@ final class TSIG extends \NetDNS2\RR
         $offset += 10;
 
         //
-        // copy out the mac
+        // the mac, and the 6 octets of original id, error and other length that follow it, have to fit inside the rdata
         //
-        if ($this->mac_size > 0)
+        if (strlen($this->rdata) < ($offset + $this->mac_size + 6))
         {
-            $this->mac = substr($this->rdata, $offset, $this->mac_size);
-            $offset += $this->mac_size;
+            return false;
         }
+
+        $this->mac = substr($this->rdata, $offset, $this->mac_size);
+        $offset += $this->mac_size;
 
         //
         // unpack the original id, error, and other_length values
@@ -240,6 +272,14 @@ final class TSIG extends \NetDNS2\RR
         }
 
         list('x' => $this->original_id, 'y' => $this->error, 'z' => $this->other_length) = (array)$val;
+
+        //
+        // the other data has to fit inside the rdata as well
+        //
+        if (strlen($this->rdata) < ($offset + 6 + $this->other_length))
+        {
+            return false;
+        }
 
         //
         // the only time there is actually any "other data", is when there's a BADTIME error code.
@@ -394,6 +434,14 @@ final class TSIG extends \NetDNS2\RR
     public function verify(\NetDNS2\Packet\Response $_response, string $_key, string $_request_mac = ''): bool
     {
         //
+        // a TSIG without a MAC can never verify
+        //
+        if (strlen($this->mac) == 0)
+        {
+            return false;
+        }
+
+        //
         // validate the time window per RFC 2845 section 4.4
         //
         if (abs(time() - $this->time_signed) > $this->fudge)
@@ -418,20 +466,35 @@ final class TSIG extends \NetDNS2\RR
         }
 
         //
-        // create a packet copy so we can strip the TSIG from the additional section
+        // the signed message is the message as received, up to this record (RFC 8945 section 4.3.3): its original id, and an
+        // ARCOUNT that doesn't count the TSIG. it is never rebuilt from the parsed records, since a server may encode names
+        // (compression, case) differently from this library, and a re-encoding could make altered octets match the MAC.
         //
-        $new_packet = new \NetDNS2\Packet\Request('example.com', 'SOA', 'IN');
+        if ( ($this->message_offset >= \NetDNS2\Header::DNS_HEADER_SIZE) && (strlen($_response->rdata) > $this->message_offset) )
+        {
+            $arcount = unpack('n', $_response->rdata, 10);
+            if ( ($arcount === false) || ($arcount[1] == 0) )
+            {
+                return false;
+            }
 
-        //
-        // copy the response data into the new packet
-        //
-        $new_packet->copy($_response);
+            $message = pack('n', $this->original_id) . substr($_response->rdata, 2, 8) . pack('n', $arcount[1] - 1)
+                . substr($_response->rdata, \NetDNS2\Header::DNS_HEADER_SIZE, $this->message_offset - \NetDNS2\Header::DNS_HEADER_SIZE);
 
-        //
-        // remove the TSIG object from the additional list
-        //
-        array_pop($new_packet->additional);
-        $new_packet->header->arcount = count($new_packet->additional);
+        } else
+        {
+            //
+            // a response that was not read from the wire (or no longer holds its raw octets): rebuild it without the TSIG
+            //
+            $new_packet = new \NetDNS2\Packet\Request('example.com', 'SOA', 'IN');
+
+            $new_packet->copy($_response);
+
+            array_pop($new_packet->additional);
+            $new_packet->header->arcount = count($new_packet->additional);
+
+            $message = $new_packet->get();
+        }
 
         //
         // rebuild the data that was signed, matching the structure built in rrGet().
@@ -446,7 +509,7 @@ final class TSIG extends \NetDNS2\RR
             $sig_data .= pack('n', strlen($_request_mac)) . $_request_mac;
         }
 
-        $sig_data .= $new_packet->get();
+        $sig_data .= $message;
 
         //
         // add the name without compressing
@@ -519,6 +582,17 @@ final class TSIG extends \NetDNS2\RR
             throw new \NetDNS2\Exception(sprintf('unsupported TSIG algorithm: %s', $_algorithm), \NetDNS2\ENUM\Error::INT_PARSE_ERROR);
         }
 
-        return hash_hmac(self::$hash_algorithms[strval($_algorithm)], $_data, $_key, true);
+        $mac = hash_hmac(self::$hash_algorithms[strval($_algorithm)], $_data, $_key, true);
+
+        //
+        // the named truncated variants (RFC 8945 §5.2.2.1) keep only the leftmost N octets
+        // of the full HMAC
+        //
+        if (isset(self::$mac_truncation[strval($_algorithm)]) == true)
+        {
+            $mac = substr($mac, 0, self::$mac_truncation[strval($_algorithm)]);
+        }
+
+        return $mac;
     }
 }

@@ -2,21 +2,27 @@ name: Tests
 
 on: [push, pull_request]
 
+#
+# the jobs only read the repository; cap the job token at read whatever the repository default is
+#
+permissions:
+  contents: read
+
 jobs:
   phpstan:
     runs-on: ubuntu-latest
 
     steps:
     - name: Git Checkout
-      uses: actions/checkout@v4
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
     - name: PHP Composer
-      uses: php-actions/composer@v6
+      uses: php-actions/composer@8a65f0d3c6a1d17ca4800491a40b5756a4c164f3  # v6.1.2
 
     - name: PHPStan Static Analysis
-      uses: php-actions/phpstan@v3
+      uses: php-actions/phpstan@d8f8887acaac249b05ac11909c4cdbb018f52211  # v3.0.3
       with:
-        version: latest
+        version: 2.3.7
         level: 8
         memory_limit: 2G
         php_version: 8.1
@@ -28,17 +34,17 @@ jobs:
 
     strategy:
       matrix:
-        php_version: ['8.1', '8.2', '8.3', '8.4', '8.5']
+        php_version: ['8.1', '8.2', '8.3', '8.4', '8.5', '8.6']
 
     steps:
     - name: Git Checkout
-      uses: actions/checkout@v4
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
     - name: PHP Composer
-      uses: php-actions/composer@v6
+      uses: php-actions/composer@8a65f0d3c6a1d17ca4800491a40b5756a4c164f3  # v6.1.2
 
     - name: PHPUnit Tests
-      uses: php-actions/phpunit@v3
+      uses: php-actions/phpunit@8b81f7e713aba7ca15632bad78c56635ff327104  # v3.0.3
       with:
         version: 10.5
         configuration: tests/phpunit.xml

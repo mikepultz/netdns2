@@ -22,7 +22,7 @@ final class Request extends \NetDNS2\Packet
      * Constructor - builds a new \NetDNS2\Packet\Request object
      *
      * @param string $_name  the domain name for the packet
-     * @param string $_type  the DNS RR type for the packet
+     * @param string $_type  the DNS RR type for the packet, by mnemonic or TYPEnnn name (RFC 3597)
      * @param string $_class the DNS class for the packet
      *
      * @throws \NetDNS2\Exception
@@ -37,7 +37,7 @@ final class Request extends \NetDNS2\Packet
      * builds a new \NetDNS2\Packet\Request object
      *
      * @param string $_name  the domain name for the packet
-     * @param string $_type  the DNS RR type for the packet
+     * @param string $_type  the DNS RR type for the packet, by mnemonic or TYPEnnn name (RFC 3597)
      * @param string $_class the DNS class for the packet
      *
      * @throws \NetDNS2\Exception
@@ -71,7 +71,8 @@ final class Request extends \NetDNS2\Packet
         //
         // store the data
         //
-        $q->qtype  = \NetDNS2\ENUM\RR\Type::set($_type);
+        $q->setType($_type);
+
         $q->qclass = \NetDNS2\ENUM\RR\Classes::set($_class);
 
         //

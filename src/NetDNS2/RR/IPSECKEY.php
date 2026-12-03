@@ -105,7 +105,12 @@ final class IPSECKEY extends \NetDNS2\RR
 
         $out .= $this->key;
 
-        return $out;
+        //
+        // every gateway branch above emits a trailing space to separate the gateway from the
+        // key; algorithm 0 has no key, so trim it rather than emit a line that ends in
+        // whitespace.
+        //
+        return rtrim($out);
     }
 
     /**
@@ -127,6 +132,17 @@ final class IPSECKEY extends \NetDNS2\RR
         {
             case self::GATEWAY_TYPE_NONE:
             {
+                //
+                // the gateway field is always present in the presentation format - it's a
+                // "." when there is no gateway (RFC 4025 §2.5) - so the placeholder still
+                // has to be consumed here, otherwise it would be taken as the public key
+                // and the real key would be dropped. anything other than "." is an error, not a gateway to ignore.
+                //
+                if (array_shift($_rdata) !== '.')
+                {
+                    return false;
+                }
+
                 $this->gateway = new \NetDNS2\Data\Domain(\NetDNS2\Data::DATA_TYPE_CANON, '');
             }
             break;
@@ -183,7 +199,10 @@ final class IPSECKEY extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least 3 octets of precedence, gateway type and algorithm
+        //
+        if ($this->rdlength < 3)
         {
             return false;
         }

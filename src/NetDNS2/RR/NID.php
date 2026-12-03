@@ -63,7 +63,10 @@ final class NID extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least a 2 octet preference and an 8 octet node id
+        //
+        if ($this->rdlength < 10)
         {
             return false;
         }

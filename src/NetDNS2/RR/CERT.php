@@ -88,7 +88,10 @@ final class CERT extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least 5 octets of type, key tag and algorithm
+        //
+        if ($this->rdlength < 5)
         {
             return false;
         }

@@ -55,7 +55,13 @@ final class CAA extends \NetDNS2\RR
      */
     protected function rrToString(): string
     {
-        return $this->flags . ' ' . $this->tag . ' ' . \NetDNS2\RR::formatString($this->value->value());
+        //
+        // a tag is letters and digits (RFC 8659 section 4.1) and is written as it is; anything else from the network is
+        // quoted and escaped, so it can't change the text form
+        //
+        $tag = (ctype_alnum($this->tag->value()) == true) ? $this->tag->value() : \NetDNS2\RR::formatString($this->tag->value());
+
+        return $this->flags . ' ' . $tag . ' ' . \NetDNS2\RR::formatString($this->value->value());
     }
 
     /**
@@ -64,8 +70,13 @@ final class CAA extends \NetDNS2\RR
     protected function rrFromString(array $_rdata): bool
     {
         $this->flags = intval($this->sanitize(array_shift($_rdata)));
-        $this->tag   = new \NetDNS2\Data\Text($this->sanitize(array_shift($_rdata)));
-        $this->value = new \NetDNS2\Data\Text($this->sanitize(implode(' ', $_rdata), false));
+        $tag         = array_shift($_rdata) ?? '';
+
+        //
+        // a quoted tag is one written by rrToString() for a tag that is not letters and digits
+        //
+        $this->tag   = new \NetDNS2\Data\Text((substr($tag, 0, 1) == '"') ? ($this->buildString([ $tag ])[0] ?? '') : $this->sanitize($tag));
+        $this->value = new \NetDNS2\Data\Text(implode(' ', $this->buildString($_rdata)));
 
         return true;
     }
@@ -75,7 +86,10 @@ final class CAA extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least 2 octets of flags and tag length
+        //
+        if ($this->rdlength < 2)
         {
             return false;
         }
@@ -95,6 +109,14 @@ final class CAA extends \NetDNS2\RR
         // extract the tag value
         //
         $this->tag = new \NetDNS2\Data\Text(substr($this->rdata, 2, $this->tag_length));
+
+        //
+        // the tag has to fit in the record
+        //
+        if ((2 + $this->tag_length) > $this->rdlength)
+        {
+            return false;
+        }
 
         //
         // extract the value;

@@ -53,6 +53,14 @@ final class L32 extends \NetDNS2\RR
         $this->preference = intval($this->sanitize(array_shift($_rdata)));
         $this->locator32  = $this->sanitize(array_shift($_rdata));
 
+        //
+        // RFC 6742: the locator is written as an IPv4 address; each part has to fit in one octet
+        //
+        if (filter_var($this->locator32, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false)
+        {
+            return false;
+        }
+
         return true;
     }
 
@@ -61,7 +69,10 @@ final class L32 extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least a 2 octet preference and a 4 octet locator
+        //
+        if ($this->rdlength < 6)
         {
             return false;
         }
@@ -96,11 +107,6 @@ final class L32 extends \NetDNS2\RR
         }
 
         //
-        // increment the offset
-        //
-        $_packet->offset += 6;
-
-        //
         // break out the locator value
         //
         $n = explode('.', $this->locator32);
@@ -108,6 +114,12 @@ final class L32 extends \NetDNS2\RR
         {
             return '';
         }
+
+        //
+        // increment the offset only once we know we'll emit the 6 bytes, so a malformed
+        // locator doesn't desync the packet offset (emit 0 bytes but claim 6)
+        //
+        $_packet->offset += 6;
 
         //
         // pack the data

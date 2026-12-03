@@ -69,7 +69,7 @@ final class TKEY extends \NetDNS2\RR
     /*
      * The error code field is an extended RCODE.
      */
-    protected \NetDNS2\ENUM\RR\Code $error;
+    protected \NetDNS2\ENUM\RR\Code $error = \NetDNS2\ENUM\RR\Code::NOERROR;
 
     /*
      * The key data size field is an unsigned 16 bit integer in network order which specifies the size of the key
@@ -136,11 +136,21 @@ final class TKEY extends \NetDNS2\RR
 
         $offset = $_packet->offset;
 
+        //
+        // nothing in this record may be read from beyond the end of its own rdata
+        //
+        $end = $_packet->offset + $this->rdlength;
+
         $this->algorithm = new \NetDNS2\Data\Domain(\NetDNS2\Data::DATA_TYPE_CANON, $_packet->rdata, $offset);
 
         //
         // unpack inception, expiration, mode, error and key size
         //
+        if ($end < ($offset + 14))
+        {
+            return false;
+        }
+
         $val = unpack('Na/Nb/nc/nd/ne', $_packet->rdata, $offset);
         if ($val === false)
         {
@@ -157,13 +167,15 @@ final class TKEY extends \NetDNS2\RR
         $this->error = \NetDNS2\ENUM\RR\Code::set($error);
 
         //
-        // if key_size > 0, then copy out the key
+        // the key, and the 2 octet other size that follows it, have to fit inside the rdata
         //
-        if ($this->key_size > 0)
+        if ($end < ($offset + $this->key_size + 2))
         {
-            $this->key_data = substr($_packet->rdata, $offset, $this->key_size);
-            $offset += $this->key_size;
+            return false;
         }
+
+        $this->key_data = substr($_packet->rdata, $offset, $this->key_size);
+        $offset += $this->key_size;
 
         //
         // unpack the other length
@@ -178,12 +190,14 @@ final class TKEY extends \NetDNS2\RR
         $offset += 2;
 
         //
-        // if other_size > 0, then copy out the data
+        // the other data has to fit inside the rdata as well
         //
-        if ($this->other_size > 0)
+        if ($end < ($offset + $this->other_size))
         {
-            $this->other_data = substr($_packet->rdata, $offset, $this->other_size);
+            return false;
         }
+
+        $this->other_data = substr($_packet->rdata, $offset, $this->other_size);
 
         return true;
     }
@@ -207,7 +221,7 @@ final class TKEY extends \NetDNS2\RR
         //
         // pack in the inception, expiration, mode, error and key size
         //
-        $data = $this->algorithm->encode($_packet->offset) . pack('NNnnn', $this->inception, $this->expiration, $this->mode->value, 0, $this->key_size);
+        $data = $this->algorithm->encode($_packet->offset) . pack('NNnnn', $this->inception, $this->expiration, $this->mode->value, $this->error->value, $this->key_size);
 
         //
         // if the key_size > 0, then add the key

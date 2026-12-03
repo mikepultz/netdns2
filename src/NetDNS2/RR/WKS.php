@@ -62,10 +62,33 @@ final class WKS extends \NetDNS2\RR
     protected function rrFromString(array $_rdata): bool
     {
         $this->address  = new \NetDNS2\Data\IPv4(array_shift($_rdata) ?? '');
-        $this->protocol = intval($this->sanitize(array_shift($_rdata)));
+        $protocol = $this->sanitize(array_shift($_rdata));
+
+        //
+        // the protocol is one octet (an IP protocol number)
+        //
+        if ( (ctype_digit($protocol) == false) || (intval($protocol) > 255) )
+        {
+            return false;
+        }
+
+        $this->protocol = intval($protocol);
 
         foreach($_rdata as $value)
         {
+            //
+            // a trailing space on the line leaves an empty token; it is not a port
+            //
+            if (strlen($value) == 0)
+            {
+                continue;
+            }
+
+            if ( (ctype_digit($value) == false) || (intval($value) > 65535) )
+            {
+                throw new \NetDNS2\Exception(sprintf('invalid WKS port value provided: %s', $value), \NetDNS2\ENUM\Error::INT_PARSE_ERROR);
+            }
+
             $this->bitmap[] = intval($value);
         }
 
@@ -77,7 +100,18 @@ final class WKS extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least a 4 octet address and a 1 octet protocol
+        //
+        if ($this->rdlength < 5)
+        {
+            return false;
+        }
+
+        //
+        // 4 octets of address, 1 of protocol and at most 8192 octets of bitmap (ports 0-65535)
+        //
+        if ($this->rdlength > 8197)
         {
             return false;
         }
@@ -137,43 +171,25 @@ final class WKS extends \NetDNS2\RR
         $data = $this->address->encode();
         $data .= pack('C', $this->protocol);
 
-        $ports = [];
-        $n = 0;
+        //
+        // build the port bitmap as octets; a port outside 0-65535 can't be represented
+        //
+        $bits = '';
 
         foreach($this->bitmap as $port)
         {
-            $ports[$port] = 1;
+            if ( ($port < 0) || ($port > 65535) )
+            {
+                throw new \NetDNS2\Exception(sprintf('invalid WKS port value provided: %d', $port), \NetDNS2\ENUM\Error::INT_PARSE_ERROR);
+            }
 
-            if ($port > $n)
-            {
-                $n = $port;
-            }
-        }
-        for($i=0; $i<ceil(($n+1)/8)*8; $i++)
-        {
-            if (isset($ports[$i]) == false)
-            {
-                $ports[$i] = 0;
-            }
+            $byte = intdiv($port, 8);
+            $bits = str_pad($bits, $byte + 1, "\x00");
+
+            $bits[$byte] = chr((ord($bits[$byte]) | (0x80 >> ($port % 8))) & 0xff);
         }
 
-        ksort($ports);
-
-        $string = '';
-        $n = 0;
-
-        foreach($ports as $s)
-        {
-            $string .= $s;
-            $n++;
-
-            if ($n == 8)
-            {
-                $data .= chr(intval(bindec($string)));
-                $string = '';
-                $n = 0;
-            }
-        }
+        $data .= $bits;
 
         $_packet->offset += strlen($data);
 

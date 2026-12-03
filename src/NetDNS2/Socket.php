@@ -27,7 +27,7 @@ final class Socket
     /**
      * the last error message on the object
      */
-    public ?string $last_error;
+    public ?string $last_error = null;
 
     /**
      * date the socket connection was created, and the date it was last used
@@ -264,14 +264,43 @@ final class Socket
         //
         // create the socket
         //
-        // TODO: when using tls://, if there's a TLS error of some kind, like the name doesn't match, we don't get
-        //       and error back through errstr, and since we've @'d the error messages, nothing comes through, just
-        //       the generic socket failed error.
+        // on a tls:// failure (e.g. a certificate name mismatch, or a self-signed certificate with verification enabled)
+        // stream_socket_client() leaves $errstr empty; the reason is only in the warnings it raises ("SSL operation failed
+        // with code 1. OpenSSL Error messages: ... certificate verify failed"). capture those for the duration of the
+        // call, so the caller gets the actual reason (issue #182). the OpenSSL error queue is not used: by now PHP has
+        // already emptied it, and what is left belongs to unrelated earlier OpenSSL calls.
         //
-        $sock = @stream_socket_client($urn, $errno, $errstr, $this->m_timeout, STREAM_CLIENT_CONNECT, $this->m_context);
+        $warnings = [];
+
+        set_error_handler(function(int $_errno, string $_errstr) use (&$warnings): bool
+        {
+            $warnings[] = preg_replace('/^stream_socket_client\(\):\s*/', '', $_errstr);
+            return true;
+        });
+
+        try
+        {
+            $sock = stream_socket_client($urn, $errno, $errstr, $this->m_timeout, STREAM_CLIENT_CONNECT, $this->m_context);
+
+        } finally
+        {
+            restore_error_handler();
+        }
+
         if ($sock === false)
         {
             $this->last_error = $errstr;
+
+            if (strlen((string)$this->last_error) == 0)
+            {
+                $this->last_error = trim(strval(preg_replace('/\s+/', ' ', implode(' ', array_unique($warnings)))));
+            }
+
+            if (strlen((string)$this->last_error) == 0)
+            {
+                $this->last_error = sprintf('failed to connect to %s', $urn);
+            }
+
             return false;
         }
 
@@ -299,6 +328,36 @@ final class Socket
     }
 
     /**
+     * returns the remote (peer) IP address of the connected socket - the host the response
+     * actually came from - or null if it is not available.
+     *
+     */
+    public function remoteAddress(): ?string
+    {
+        if (is_resource($this->m_sock) == false)
+        {
+            return null;
+        }
+
+        $name = stream_socket_get_name($this->m_sock, true);
+        if ($name === false)
+        {
+            return null;
+        }
+
+        //
+        // strip the trailing :port, leaving just the IP (also handles bracketed IPv6)
+        //
+        $pos = strrpos($name, ':');
+        if ($pos !== false)
+        {
+            $name = substr($name, 0, $pos);
+        }
+
+        return trim($name, '[]');
+    }
+
+    /**
      * writes the given string to the DNS server socket
      *
      * @param string $_data a binary packed DNS packet
@@ -311,6 +370,15 @@ final class Socket
         if ($length == 0)
         {
             $this->last_error = 'empty data on write()';
+            return false;
+        }
+
+        //
+        // a message over TCP is framed by a 16-bit length (RFC 1035 section 4.2.2); never write one that does not fit
+        //
+        if ( ($this->m_type == \NetDNS2\Socket::SOCK_STREAM) && ($length > 65535) )
+        {
+            $this->last_error = 'message exceeds the 65535 octet limit for DNS over TCP';
             return false;
         }
 
@@ -345,7 +413,7 @@ final class Socket
         //
         if ($this->m_type == \NetDNS2\Socket::SOCK_STREAM)
         {
-            $_data = chr($length >> 8) . chr($length) . $_data;
+            $_data = chr(($length >> 8) & 0xff) . chr($length & 0xff) . $_data;
             $length += 2;
         }
 
@@ -392,6 +460,12 @@ final class Socket
         $this->date_last_used = microtime(true);
 
         //
+        // one deadline for the whole message, not for each fread(): a peer that trickles octets can't hold the request
+        // open longer than the timeout
+        //
+        $deadline = $this->date_last_used + $this->m_timeout;
+
+        //
         // make sure our socket is non-blocking
         //
         stream_set_blocking($this->m_sock, false);
@@ -434,11 +508,32 @@ final class Socket
             //
             while(1)
             {
+                if ($this->remainingTime($deadline) == false)
+                {
+                    $this->last_error = 'timeout on fread() for data length';
+                    return false;
+                }
+
                 $chunk = fread($this->m_sock, $chunk_size);
                 if ($chunk === false)
                 {
                     $this->last_error = 'failed on fread() for data length';
                     return false;
+                }
+
+                //
+                // fread() returns '' (not false) when the per-read timeout fires; a peer
+                // that sends a partial message then stalls without closing would otherwise
+                // spin this loop forever. bail on the timeout instead of hanging.
+                //
+                if (strlen($chunk) == 0)
+                {
+                    $meta = stream_get_meta_data($this->m_sock);
+                    if ($meta['timed_out'] == true)
+                    {
+                        $this->last_error = 'timeout on fread() for data length';
+                        return false;
+                    }
                 }
 
                 $data .= $chunk;
@@ -465,6 +560,7 @@ final class Socket
             $length = ord($data[0]) << 8 | ord($data[1]);
             if ($length < \NetDNS2\Header::DNS_HEADER_SIZE)
             {
+                $this->last_error = sprintf('invalid message length %d on fread() for data length', $length);
                 return false;
             }
         }
@@ -488,11 +584,32 @@ final class Socket
             //
             while(1)
             {
+                if ($this->remainingTime($deadline) == false)
+                {
+                    $this->last_error = 'timeout on fread() for data';
+                    return false;
+                }
+
                 $chunk = fread($this->m_sock, $chunk_size);
                 if ($chunk === false)
                 {
                     $this->last_error = 'failed on fread() for data';
                     return false;
+                }
+
+                //
+                // fread() returns '' (not false) when the per-read timeout fires; a peer
+                // that sends a partial message then stalls without closing would otherwise
+                // spin this loop forever. bail on the timeout instead of hanging.
+                //
+                if (strlen($chunk) == 0)
+                {
+                    $meta = stream_get_meta_data($this->m_sock);
+                    if ($meta['timed_out'] == true)
+                    {
+                        $this->last_error = 'timeout on fread() for data';
+                        return false;
+                    }
                 }
 
                 $data .= $chunk;
@@ -504,21 +621,68 @@ final class Socket
                 }
             }
 
+            //
+            // a message over TCP is exactly the announced number of octets (RFC 1035 section 4.2.2); if the stream ended
+            // first, because the peer or anyone on the path closed the connection, what was read is not a message
+            //
+            if (strlen($data) != $length)
+            {
+                $this->last_error = sprintf('incomplete message on fread(): %d of %d octets', strlen($data), $length);
+                return false;
+            }
+
         } else
         {
             //
-            // if it's UDP, it's a single fixed-size frame, and the streams library doesn't seem to have a problem reading it.
+            // UDP: read exactly one datagram, whatever its size (up to the largest a DNS message can be). fread() would hand
+            // back only $length octets and keep the rest of the datagram in the stream buffer, where the next read returns it
+            // as if it were a second message.
             //
-            $data = fread($this->m_sock, $length);
+            $data = stream_socket_recvfrom($this->m_sock, 65535);
             if ($data === false)
             {
-                $this->last_error = 'failed on fread() for data';
+                $this->last_error = 'failed on stream_socket_recvfrom() for data';
                 return false;
             }
         }
 
         $_size = strlen(strval($data));
 
+        if ($_size < \NetDNS2\Header::DNS_HEADER_SIZE)
+        {
+            $this->last_error = sprintf('short response of %d octets', $_size);
+        }
+
         return $data;
+    }
+
+    /**
+     * returns true if this socket was created with the given transport settings
+     *
+     * @param bool                $_use_tls     if TLS (DoT) is expected
+     * @param int                 $_port        the expected port
+     * @param array<string,mixed> $_tls_context the expected TLS context values
+     *
+     */
+    public function matches(bool $_use_tls, int $_port, array $_tls_context): bool
+    {
+        return ( ($this->m_use_tls == $_use_tls) && ($this->m_port == $_port) && ($this->m_tls_context == $_tls_context) );
+    }
+
+    /**
+     * set the stream timeout to the time left before $_deadline; false when it has passed
+     *
+     */
+    private function remainingTime(float $_deadline): bool
+    {
+        $remaining = $_deadline - microtime(true);
+        if ($remaining <= 0)
+        {
+            return false;
+        }
+
+        stream_set_timeout($this->m_sock, intval($remaining), max(1, intval(($remaining - floor($remaining)) * 1000000)));
+
+        return true;
     }
 }

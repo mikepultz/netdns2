@@ -64,6 +64,14 @@ final class UL extends \NetDNS2\RR\OPT
         }
 
         //
+        // the option is either a 4 octet lease, or a lease and a key lease
+        //
+        if ( (strlen($this->option_data) != 4) && (strlen($this->option_data) != 8) )
+        {
+            return false;
+        }
+
+        //
         // if the length is 8, then there's both a lease and a key lease value
         //
         if ($this->option_length == 8)

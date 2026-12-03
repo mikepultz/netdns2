@@ -336,6 +336,42 @@ final class EDNS
     }
 
     /**
+     * RFC 10029 - DNS Multiple QTYPEs; asks for more RR types for the same name in one query
+     *
+     * @param array<int,string> $_qtypes the additional RR types, by mnemonic or TYPEnnn name
+     *
+     * @throws \NetDNS2\Exception
+     */
+    public function multiple_qtypes(bool $_enable, array $_qtypes = []): void
+    {
+        if ($this->check(__FUNCTION__, $_enable) == true)
+        {
+            return;
+        }
+
+        $opt = new \NetDNS2\RR\OPT\MQTYPE();
+
+        $opt->qtypes = array_map(fn(string $_qtype): int => \NetDNS2\ENUM\RR\Type::valueOf($_qtype), array_values($_qtypes));
+
+        $this->opts[__FUNCTION__] = clone $opt;
+    }
+
+    /**
+     * draft-ietf-dnsop-structured-dns-error - signal that the client reads I-JSON in the EXTRA-TEXT of EDE options
+     */
+    public function structured_error(bool $_enable): void
+    {
+        if ($this->check(__FUNCTION__, $_enable) == true)
+        {
+            return;
+        }
+
+        $opt = new \NetDNS2\RR\OPT\SDE();
+
+        $this->opts[__FUNCTION__] = clone $opt;
+    }
+
+    /**
      * Merges all configured EDNS options into a single \NetDNS2\RR\OPT record as required by RFC 6891 §6.1.1
      * ("A DNS message carries at most one OPT RR in its additional data section").
      *

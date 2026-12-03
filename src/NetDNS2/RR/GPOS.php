@@ -52,7 +52,22 @@ final class GPOS extends \NetDNS2\RR
      */
     protected function rrToString(): string
     {
-        return $this->longitude . ' ' . $this->latitude . ' ' . $this->altitude;
+        return $this->field($this->longitude) . ' ' . $this->field($this->latitude) . ' ' . $this->field($this->altitude);
+    }
+
+    /**
+     * a coordinate is written as it is when it is a plain number, and quoted and escaped otherwise, so a value from the
+     * wire can't add spaces, quotes or line breaks to the text form
+     *
+     */
+    private function field(\NetDNS2\Data\Text $_value): string
+    {
+        if (preg_match('/^[0-9.+-]+$/', $_value->value()) === 1)
+        {
+            return $_value->value();
+        }
+
+        return \NetDNS2\RR::formatString($_value->value());
     }
 
     /**

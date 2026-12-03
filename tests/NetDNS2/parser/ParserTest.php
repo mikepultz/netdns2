@@ -121,7 +121,19 @@ class ParserTest extends \PHPUnit\Framework\TestCase
             'DHCID'         => 'example.com. 300 IN DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=',
             'DLV'           => 'example.com. 300 IN DLV 21366 7 2 96eeb2ffd9b00cd4694e78278b5efdab0a80446567b69f634da078f0d90f01ba',
             'DNAME'         => 'example.com. 300 IN DNAME frobozz-division.acme.example.',
-            'DNSKEY'        => 'example.com. 300 IN DNSKEY 256 3 7 AwEAAYCXh/ZABi8kiJIDXYmyUlHzC0CHeBzqcpyZAIjC7dK1wkRYVcUvIlpTOpnOVVfcC3Py9Ui/x45qKb0LytvK7WYAe3WyOOwk5klwIqRC/0p4luafbd2yhRMF7quOBVqYrLoHwv8i9LrV+r8dhB7rXv/lkTSI6mEZsg5rDfee8Yy1',
+            'DNSKEY'        => [
+                                    //
+                                    // ZSK / KSK / revoked flag combinations, and each of the fixed-length
+                                    // algorithms whose key size is validated (RFC 6605 §4, RFC 8080 §3)
+                                    //
+                                    'example.com. 300 IN DNSKEY 256 3 7 AwEAAYCXh/ZABi8kiJIDXYmyUlHzC0CHeBzqcpyZAIjC7dK1wkRYVcUvIlpTOpnOVVfcC3Py9Ui/x45qKb0LytvK7WYAe3WyOOwk5klwIqRC/0p4luafbd2yhRMF7quOBVqYrLoHwv8i9LrV+r8dhB7rXv/lkTSI6mEZsg5rDfee8Yy1',
+                                    'example.com. 300 IN DNSKEY 257 3 8 AwEAAYCXh/ZABi8kiJIDXYmyUlHzC0CHeBzqcpyZAIjC7dK1wkRYVcUvIlpTOpnOVVfcC3Py9Ui/x45qKb0LytvK7WYAe3WyOOwk5klwIqRC/0p4luafbd2yhRMF7quOBVqYrLoHwv8i9LrV+r8dhB7rXv/lkTSI6mEZsg5rDfee8Yy1',
+                                    'example.com. 300 IN DNSKEY 385 3 8 AwEAAYCXh/ZABi8kiJIDXYmyUlHzC0CHeBzqcpyZAIjC7dK1wkRYVcUvIlpTOpnOVVfcC3Py9Ui/x45qKb0LytvK7WYAe3WyOOwk5klwIqRC/0p4luafbd2yhRMF7quOBVqYrLoHwv8i9LrV+r8dhB7rXv/lkTSI6mEZsg5rDfee8Yy1',
+                                    'example.com. 300 IN DNSKEY 0 3 5 AwEAAYCXh/ZABi8kiJIDXYmyUlHzC0CHeBzqcpyZAIjC7dK1wkRYVcUvIlpTOpnOVVfcC3Py9Ui/x45qKb0LytvK7WYAe3WyOOwk5klwIqRC/0p4luafbd2yhRMF7quOBVqYrLoHwv8i9LrV+r8dhB7rXv/lkTSI6mEZsg5rDfee8Yy1',
+                                    'example.com. 300 IN DNSKEY 256 3 13 EREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREREQ==',
+                                    'example.com. 300 IN DNSKEY 257 3 14 IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIi',
+                                    'example.com. 300 IN DNSKEY 256 3 15 MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM='
+                                ],
             'DS'            => 'example.com. 300 IN DS 21366 7 2 96eeb2ffd9b00cd4694e78278b5efdab0a80446567b69f634da078f0d90f01ba',
             'BRID'          => 'example.com. 300 IN BRID dGVzdA==',
             'DSYNC'         => [
@@ -140,8 +152,31 @@ class ParserTest extends \PHPUnit\Framework\TestCase
                                     'example.com. 300 IN HTTPS 0 россия.рф.',
                                     'example.com. 300 IN HTTPS 1 . port=8080 ohttp',
                                 ],
-            'HIP'           => 'example.com. 300 IN HIP 2 200100107B1A74DF365639CC39F1D578 AwEAAbdxyhNuSutc5EMzxTs9LBPCIkOFH8cIvM4p9+LrV4e19WzK00+CI6zBCQTdtWsuxKbWIy87UOoJTwkUs7lBu+Upr1gsNrut79ryra+bSRGQb1slImA8YVJyuIDsj7kwzG7jnERNqnWxZ48AWkskmdHaVDP4BcelrTI3rMXdXF5D rvs.example.com. another.example.com. test.domain.org.',
-            'IPSECKEY'      => 'example.com. 300 IN IPSECKEY 10 2 2 2001:db8:0:8002:0:0:2000:1 AQNRU3mG7TVTO2BkR47usntb102uFJtugbo6BSGvgqt4AQ==',
+            'HIP'           => [
+                                    //
+                                    // each public key algorithm, and the rendezvous server list at its
+                                    // three interesting lengths: several, one, and none
+                                    //
+                                    'example.com. 300 IN HIP 2 200100107B1A74DF365639CC39F1D578 AwEAAbdxyhNuSutc5EMzxTs9LBPCIkOFH8cIvM4p9+LrV4e19WzK00+CI6zBCQTdtWsuxKbWIy87UOoJTwkUs7lBu+Upr1gsNrut79ryra+bSRGQb1slImA8YVJyuIDsj7kwzG7jnERNqnWxZ48AWkskmdHaVDP4BcelrTI3rMXdXF5D rvs.example.com. another.example.com. test.domain.org.',
+                                    'example.com. 300 IN HIP 1 200100107B1A74DF365639CC39F1D578 AwEAAbdxyhNuSutc5EMzxTs9LBPCIkOFH8cIvM4p9+LrV4e19WzK00+CI6zBCQTdtWsuxKbWIy87UOoJTwkUs7lBu+Upr1gsNrut79ryra+bSRGQb1slImA8YVJyuIDsj7kwzG7jnERNqnWxZ48AWkskmdHaVDP4BcelrTI3rMXdXF5D rvs.example.com.',
+                                    'example.com. 300 IN HIP 2 200100107B1A74DF365639CC39F1D578 AwEAAbdxyhNuSutc5EMzxTs9LBPCIkOFH8cIvM4p9+LrV4e19WzK00+CI6zBCQTdtWsuxKbWIy87UOoJTwkUs7lBu+Upr1gsNrut79ryra+bSRGQb1slImA8YVJyuIDsj7kwzG7jnERNqnWxZ48AWkskmdHaVDP4BcelrTI3rMXdXF5D',
+                                    'example.com. 300 IN HIP 0 200100107B1A74DF365639CC39F1D578'
+                                ],
+            'IPSECKEY'      => [
+                                    //
+                                    // every gateway type from RFC 4025 §3.1, plus the DSA algorithm branch.
+                                    // the type 0 case carries a key, which is the RFC's own first example
+                                    // and the case that regressed when the "." gateway placeholder was not
+                                    // consumed by rrFromString().
+                                    //
+                                    'example.com. 300 IN IPSECKEY 10 0 2 . AQNRU3mG7TVTO2BkR47usntb102uFJtugbo6BSGvgqt4AQ==',
+                                    'example.com. 300 IN IPSECKEY 10 1 2 192.0.2.38 AQNRU3mG7TVTO2BkR47usntb102uFJtugbo6BSGvgqt4AQ==',
+                                    'example.com. 300 IN IPSECKEY 10 2 2 2001:db8:0:8002:0:0:2000:1 AQNRU3mG7TVTO2BkR47usntb102uFJtugbo6BSGvgqt4AQ==',
+                                    'example.com. 300 IN IPSECKEY 10 3 2 mygateway.example.com. AQNRU3mG7TVTO2BkR47usntb102uFJtugbo6BSGvgqt4AQ==',
+                                    'example.com. 300 IN IPSECKEY 10 1 1 192.0.2.38 AQNRU3mG7TVTO2BkR47usntb102uFJtugbo6BSGvgqt4AQ==',
+                                    'example.com. 300 IN IPSECKEY 10 0 0 .',
+                                    'example.com. 300 IN IPSECKEY 10 3 0 mygateway.example.com.'
+                                ],
             'ISDN'          => [
                                     'example.com. 300 IN ISDN "150 862 028 003 217" "42"',
                                     'example.com. 300 IN ISDN "150 862 028 003 217" ""',
@@ -161,7 +196,10 @@ class ParserTest extends \PHPUnit\Framework\TestCase
             'NIMLOC'        => 'example.com. 300 IN NIMLOC ',
             'NSEC3PARAM'    => 'example.com. 300 IN NSEC3PARAM 1 0 1 D399EAAB',
             'NSEC3'         => 'example.com. 300 IN NSEC3 1 1 12 AABBCCDD b4um86eghhds6nea196smvmlo4ors995 NS DS RRSIG',
-            'NSEC'          => 'example.com. 300 IN NSEC test.host.com. A MX RRSIG NSEC TYPE123',
+            'NSEC'          => [
+                                    'example.com. 300 IN NSEC test.host.com. A MX RRSIG NSEC TYPE123',
+                                    'nx.example.com. 300 IN NSEC a.example.com. RRSIG NSEC NXNAME',
+                                ],
             'NS'            => 'example.com. 300 IN NS ns1.mrdns.com.',
             'OPENPGPKEY'    => '8d5730bd8d76d417bf974c03f59eedb7af98cb5c3dc73ea8ebbd54b7._openpgpkey.example.com. 300 IN OPENPGPKEY AwEAAYCXh/ZABi8kiJIDXYmyUlHzC0CHeBzqcpyZAIjC7dK1wkRYVcUvIlpTOpnOVVfcC3Py9Ui/x45qKb0LytvK7WYAe3WyOOwk5klwIqRC/0p4luafbd2yhRMF7quOBVqYrLoHwv8i9LrV+r8dhB7rXv/lkTSI6mEZsg5rDfee8Yy1',
             'PTR'           => '1.0.0.127.example.com. 300 IN PTR localhost.example.com.',
@@ -175,7 +213,18 @@ class ParserTest extends \PHPUnit\Framework\TestCase
             'SOA'           => 'example.com. 300 IN SOA ns1.mrdns.com. dns\.admin.netdns2.com. 1278700841 900 1800 86400 21400',
             'SPF'           => 'example.com. 300 IN SPF "v=spf1 ip4:192.168.0.1/24 mx ?all"',
             'SRV'           => 'example.com. 300 IN SRV 20 0 5269 xmpp-server2.l.google.com.',
-            'SSHFP'         => 'example.com. 300 IN SSHFP 2 1 123456789abcdef67890123456789abcdef67890',
+            'SSHFP'         => [
+                                    //
+                                    // every registered key algorithm, against both fingerprint types
+                                    // (SHA-1 = 40 hex chars, SHA-256 = 64) so the length checks are hit
+                                    //
+                                    'example.com. 300 IN SSHFP 1 1 123456789abcdef67890123456789abcdef67890',
+                                    'example.com. 300 IN SSHFP 2 1 123456789abcdef67890123456789abcdef67890',
+                                    'example.com. 300 IN SSHFP 2 2 cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd',
+                                    'example.com. 300 IN SSHFP 3 2 cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd',
+                                    'example.com. 300 IN SSHFP 4 2 cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd',
+                                    'example.com. 300 IN SSHFP 6 2 cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd'
+                                ],
             'SVCB'          => [
                                     'example.com. 300 IN SVCB 0 www.mrhost.ca.',
                                     'example.com. 300 IN SVCB 3 www.mrhost.ca. port=8004 tls-supported-groups=29,23',
@@ -191,6 +240,10 @@ class ParserTest extends \PHPUnit\Framework\TestCase
                                     'example.com. 300 IN TXT "example with broken domain example" ".com; and another example." "com with the perio in the first block"'
                                 ],
             'URI'           => 'example.com. 300 IN URI 10 1 "https://netdns2.com/about"',
+            'WALLET'        => [
+                                    'example.com. 300 IN WALLET "BTC" "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq"',
+                                    'example.com. 300 IN WALLET "ETH" "0x71C7656EC7ab88b098defB751B7401B5f6d8976F"',
+                                ],
             'WKS'           => 'example.com. 300 IN WKS 128.8.1.14 6 21 25',
             'X25'           => 'example.com. 300 IN X25 "311 06 17 0 09 56"',
             'ZONEMD'        => 'example.com. 300 IN ZONEMD 2018031500 1 1 FEBE3D4CE2EC2FFA4BA99D46CD69D6D29711E55217057BEE7EB1A7B641A47BA7FED2DD5B97AE499FAFA4F22C6BD647DE'
@@ -394,5 +447,26 @@ class ParserTest extends \PHPUnit\Framework\TestCase
         // the result must contain exactly the same elements as the original array
         //
         $this->assertEqualsCanonicalizing($rrs, $a);
+    }
+
+    /**
+     * a LOC at 0 degrees latitude and longitude prints as N and E, from text and after a wire round-trip
+     *
+     */
+    public function testLocZeroHemisphere(): void
+    {
+        $line = 'example.com. 300 IN LOC 0 00 00.000 N 0 00 00.000 E 0.00m 1.00m 10000.00m 10.00m';
+
+        $rr = \NetDNS2\RR::fromString($line);
+        $this->assertSame($line, (string)$rr);
+
+        $request = new \NetDNS2\Packet\Request('example.com', 'LOC', 'IN');
+        $request->answer[]        = $rr;
+        $request->header->ancount = 1;
+
+        $data     = $request->get();
+        $response = new \NetDNS2\Packet\Response($data, strlen($data));
+
+        $this->assertSame($line, (string)$response->answer[0]);
     }
 }

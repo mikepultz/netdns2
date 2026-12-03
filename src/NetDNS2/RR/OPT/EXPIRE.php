@@ -50,6 +50,14 @@ final class EXPIRE extends \NetDNS2\RR\OPT
             return true;
         }
 
+        //
+        // the expire value is 4 octets (RFC 7314)
+        //
+        if (strlen($this->option_data) != 4)
+        {
+            return false;
+        }
+
         $val = unpack('Nx', $this->option_data);
         if ($val === false)
         {

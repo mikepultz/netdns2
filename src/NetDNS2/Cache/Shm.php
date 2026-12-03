@@ -87,7 +87,7 @@ final class Shm extends \NetDNS2\Cache
         //
         // try to open an existing cache; if it doesn't exist, then there's no cache, and nothing to do.
         //
-        $cache = @shmop_open($this->m_cache_file_tok, 'c', 0644, $this->m_options['size']);
+        $cache = @shmop_open($this->m_cache_file_tok, 'c', 0600, $this->m_options['size']);
         if ($cache === false)
         {
             throw new \NetDNS2\Exception(sprintf('failed on shmop_open() file: %s', $this->m_cache_file_tok), \NetDNS2\ENUM\Error::INT_FAILED_SHMOP);
@@ -110,7 +110,7 @@ final class Shm extends \NetDNS2\Cache
                 //
                 // unserialize and store the data
                 //
-                $decoded = unserialize(strval($data), ['allowed_classes' => false]);
+                $decoded = @unserialize(strval($data), ['allowed_classes' => false]);
 
                 if (is_array($decoded) == true)
                 {
@@ -174,7 +174,7 @@ final class Shm extends \NetDNS2\Cache
                 //
                 $c = $this->cache_data;
 
-                $decoded = unserialize(strval($data), ['allowed_classes' => false]);
+                $decoded = @unserialize(strval($data), ['allowed_classes' => false]);
 
                 if (is_array($decoded) == true)
                 {
@@ -183,26 +183,23 @@ final class Shm extends \NetDNS2\Cache
             }
 
             //
-            // delete the segment
-            //
-            shmop_delete($this->m_cache);
-
-            //
-            // clean the data
+            // clean up the data before the segment is deleted, so a failure here leaves the old segment in place
             //
             $this->clean();
 
-            //
-            // clean up and write the data
-            //
             $data = $this->resize();
+
+            //
+            // delete the segment
+            //
+            shmop_delete($this->m_cache);
 
             if (is_null($data) == false)
             {
                 //
                 // re-create segment
                 //
-                $cache = @shmop_open($this->m_cache_file_tok, 'c', 0644, $this->m_options['size']);
+                $cache = @shmop_open($this->m_cache_file_tok, 'c', 0600, $this->m_options['size']);
                 if ($cache === false)
                 {
                     return;

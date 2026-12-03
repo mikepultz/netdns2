@@ -21,7 +21,7 @@ class Client
     /**
      * the current version of this library
      */
-    public const VERSION = '2.0.8';
+    public const VERSION = '2.0.9';
 
     /**
      * the default path to a resolv.conf file
@@ -125,6 +125,32 @@ class Client
     public bool $strict_query_mode = false;
 
     /**
+     * follow CNAME chains: if the answer section contains a CNAME (or chain of CNAMEs) for the
+     * queried name but not the requested type, NetDNS2 re-queries the canonical name and merges
+     * the result. Off by default (recursive servers already return the full chain); useful when
+     * querying authoritative servers directly.
+     *
+     * strict_query_mode takes precedence: it empties an answer reached through a CNAME before
+     * the chain would be followed, so chasing has no effect when both are enabled.
+     *
+     */
+    public bool $cname_chase = false;
+
+    /**
+     * the HTTP method to use for DNS-over-HTTPS (DoH) requests: 'POST' (default, RFC 8484) or
+     * 'GET' (the query is base64url-encoded into the ?dns= parameter).
+     *
+     */
+    public string $doh_method = 'POST';
+
+    /**
+     * automatically pad queries to a 128-octet block boundary (RFC 8467) using the EDNS(0)
+     * Padding option, when sending over an encrypted transport (DoT/DoH). Off by default.
+     *
+     */
+    public bool $auto_padding = false;
+
+    /**
      * if we should set the recursion desired bit to 1 or 0.
      *
      * by default this is set to true, we want the DNS server to perform a recursive request. If set to false, the RD bit will be set to 0, and the
@@ -156,6 +182,16 @@ class Client
      *
      */
     public bool $dnssec_cd_flag = false;
+
+    /**
+     * the longest time, in seconds, a zone transfer may take
+     */
+    public float $axfr_timeout = 300.0;
+
+    /**
+     * the most records a zone transfer may return
+     */
+    public int $axfr_max_records = 1000000;
 
     /**
      * the EDNS(0) UDP payload size to use when making DNSSEC requests see RFC 4035 section 4.1 - EDNS Support.
@@ -703,6 +739,78 @@ class Client
     }
 
     /**
+     * pad a query to the next 128-octet block boundary using the EDNS(0) Padding option
+     * (RFC 8467). An OPT record is added if the request doesn't already carry one. The padding
+     * option is built and serialized the same way \NetDNS2\EDNS::build() builds every option
+     * (an \NetDNS2\RR\OPT\PADDING via packOption()), then appended to the OPT's option data.
+     *
+     * @throws \NetDNS2\Exception
+     *
+     */
+    protected function applyEdnsPadding(\NetDNS2\Packet\Request $_request): void
+    {
+        //
+        // padding lives inside an OPT record; find one or add it
+        //
+        $opt = null;
+
+        foreach($_request->additional as $rr)
+        {
+            if ($rr instanceof \NetDNS2\RR\OPT)
+            {
+                $opt = $rr;
+                break;
+            }
+        }
+
+        if (is_null($opt) == true)
+        {
+            $opt = new \NetDNS2\RR\OPT();
+            $opt->udp_length = $this->dnssec_payload_size;
+
+            //
+            // the new OPT goes before a TSIG or SIG(0), which has to stay the last record
+            //
+            $at = count($_request->additional);
+
+            foreach($_request->additional as $index => $rr)
+            {
+                if ( ($rr instanceof \NetDNS2\RR\TSIG) || ($rr instanceof \NetDNS2\RR\SIG) )
+                {
+                    $at = $index;
+                    break;
+                }
+            }
+
+            array_splice($_request->additional, $at, 0, [ $opt ]);
+
+            $_request->header->arcount = count($_request->additional);
+        }
+
+        //
+        // measure the current size; get() clears the compression table and rewinds the packet offset each time it
+        // runs, so this pass leaves nothing behind for the real serialization in sendPacket()
+        //
+        $size = strlen($_request->get());
+
+        //
+        // pad to the next 128-octet block; the padding option itself adds a 4-octet header
+        // (OPTION-CODE + OPTION-LENGTH)
+        //
+        $block = 128;
+        $pad   = ($block - (($size + 4) % $block)) % $block;
+
+        //
+        // build the padding option exactly as EDNS::build() builds options, and append its
+        // wire bytes to the merged OPT's option data
+        //
+        $padding = new \NetDNS2\RR\OPT\PADDING();
+        $padding->padding = str_repeat("\x00", $pad);
+
+        $opt->option_data .= $padding->packOption();
+    }
+
+    /**
      * sends a standard \NetDNS2\Packet\Request packet
      *
      * @param \NetDNS2\Packet\Request $_request a \NetDNS2\Packet\Request object
@@ -714,12 +822,31 @@ class Client
     protected function sendPacket(\NetDNS2\Packet\Request $_request, bool $_use_tcp = false): \NetDNS2\Packet\Response
     {
         //
+        // the transport is decided here and not by the callers: make sure the network defaults are set, and with DoT enabled
+        // never fall through to UDP.
+        //
+        $this->initNetwork();
+
+        if ($this->use_tls == true)
+        {
+            $_use_tcp = true;
+        }
+
+        //
         // get the data from the packet
         //
         $data = $_request->get();
         if (strlen($data) < \NetDNS2\Header::DNS_HEADER_SIZE)
         {
             throw new \NetDNS2\Exception('invalid or empty packet data provided.', \NetDNS2\ENUM\Error::INT_INVALID_PACKET, null, $_request);
+        }
+
+        //
+        // a DNS message is at most 65535 octets on every transport; refuse it before anything is written
+        //
+        if (strlen($data) > 65535)
+        {
+            throw new \NetDNS2\Exception('the request exceeds the 65535 octet DNS message limit.', \NetDNS2\ENUM\Error::INT_INVALID_PACKET, null, $_request);
         }
 
         //
@@ -810,7 +937,8 @@ class Client
             {
                 try
                 {
-                    $response = $this->sendTCPRequest($ns, $data, ($_request->question[0]->qtype == \NetDNS2\ENUM\RR\Type::AXFR) ? true : false);
+                    $response = $this->sendTCPRequest($ns, $data,
+                        ( (count($_request->question) > 0) && ($_request->question[0]->qtype == \NetDNS2\ENUM\RR\Type::AXFR) ) ? true : false);
 
                 } catch(\NetDNS2\Exception $e)
                 {
@@ -847,17 +975,9 @@ class Client
             }
 
             //
-            // make sure header id's match between the request and response
-            //
-            if ($_request->header->id != $response->header->id)
-            {
-                $this->last_exception = new \NetDNS2\Exception('invalid header: the request and response id do not match.',
-                    \NetDNS2\ENUM\Error::INT_INVALID_PACKET, null, $_request, $response);
-
-                $this->last_exception_list[$ns] = $this->last_exception;
-                continue;
-            }
-
+            // the request/response header ids are matched by each transport as it reads the
+            // response - readMatchingResponse() for UDP and TCP/DoT, and sendDOHRequest() for
+            // DoH - so a response that reaches this point already answers this request.
             //
             // make sure the response is actually a response
             //
@@ -873,6 +993,91 @@ class Client
             }
 
             //
+            // RFC 5452 section 6 - match the response question against the request
+            // question (the name comparison is case-insensitive). this is defense in depth
+            // against off-path spoofing and cross-response confusion: a forged answer to a
+            // different question/type is rejected even if it wins the 16-bit id race.
+            //
+            if (count($_request->question) > 0)
+            {
+                //
+                // a successful, complete answer to a standard query has to carry the question; error responses and
+                // UPDATE / NOTIFY exchanges may leave it out
+                //
+                if (count($response->question) == 0)
+                {
+                    $mismatch = ( ($_request->header->opcode == \NetDNS2\ENUM\OpCode::QUERY) &&
+                        ($response->header->rcode == \NetDNS2\ENUM\RR\Code::NOERROR) && ($response->header->tc == 0) );
+                } else
+                {
+                    $mismatch = ( (strcasecmp(rtrim((string)$_request->question[0]->qname, '.'), rtrim((string)$response->question[0]->qname, '.')) != 0) ||
+                        ($_request->question[0]->typeValue() != $response->question[0]->typeValue()) ||
+                        ($_request->question[0]->qclass != $response->question[0]->qclass) );
+                }
+
+                if ($mismatch == true)
+                {
+                    $this->last_exception = new \NetDNS2\Exception('invalid response: the response question section does not match the request.',
+                        \NetDNS2\ENUM\Error::INT_INVALID_PACKET, null, $_request, $response);
+
+                    $this->last_exception_list[$ns] = $this->last_exception;
+                    continue;
+                }
+            }
+
+            //
+            // if we signed the request with TSIG, then nothing in the response is trusted until its TSIG verifies, and that
+            // includes the response code: an error response without a valid TSIG did not provably come from the key holder,
+            // so it is reported as a failed validation, and not as the DNS error it claims to be.
+            //
+            if ( ($this->auth_signature instanceof \NetDNS2\RR\TSIG) == true)
+            {
+                //
+                // the TSIG has to be the last record of the additional section, and there can only be one
+                //
+                $response_tsig = end($response->additional);
+                $tsig_count    = 0;
+
+                foreach($response->additional as $rr)
+                {
+                    if ($rr instanceof \NetDNS2\RR\TSIG)
+                    {
+                        $tsig_count++;
+                    }
+                }
+
+                if ( (($response_tsig instanceof \NetDNS2\RR\TSIG) == false) || ($tsig_count != 1) )
+                {
+                    $this->last_exception = new \NetDNS2\Exception(sprintf('TSIG response validation failed: no TSIG record at the end of the response (rcode %d).',
+                        $response->header->rcode->value), \NetDNS2\ENUM\Error::INT_INVALID_PACKET, null, $_request, $response);
+
+                    $this->last_exception_list[$ns] = $this->last_exception;
+                    continue;
+                }
+
+                //
+                // a TSIG with an empty MAC is an unsigned TSIG error (BADKEY / BADSIG); there is nothing to verify
+                //
+                if ($response_tsig->mac_size == 0)
+                {
+                    $this->last_exception = new \NetDNS2\Exception(sprintf('TSIG response validation failed: unsigned response (rcode %d, TSIG error %d).',
+                        $response->header->rcode->value, $response_tsig->error), \NetDNS2\ENUM\Error::INT_INVALID_PACKET, null, $_request, $response);
+
+                    $this->last_exception_list[$ns] = $this->last_exception;
+                    continue;
+                }
+
+                if ($response_tsig->verify($response, $this->auth_signature->key, $request_mac) == false)
+                {
+                    $this->last_exception = new \NetDNS2\Exception(sprintf('TSIG response validation failed: invalid MAC or time window exceeded (rcode %d).',
+                        $response->header->rcode->value), \NetDNS2\ENUM\Error::INT_INVALID_PACKET, null, $_request, $response);
+
+                    $this->last_exception_list[$ns] = $this->last_exception;
+                    continue;
+                }
+            }
+
+            //
             // make sure the response code in the header is ok
             //
             if ($response->header->rcode != \NetDNS2\ENUM\RR\Code::NOERROR)
@@ -882,41 +1087,6 @@ class Client
 
                 $this->last_exception_list[$ns] = $this->last_exception;
                 continue;
-            }
-
-            //
-            // if we signed the request with TSIG, verify the response TSIG per RFC 2845 section 4.4
-            //
-            if ( ($this->auth_signature instanceof \NetDNS2\RR\TSIG) == true)
-            {
-                $response_tsig = null;
-
-                foreach($response->additional as $rr)
-                {
-                    if ($rr instanceof \NetDNS2\RR\TSIG)
-                    {
-                        $response_tsig = $rr;
-                        break;
-                    }
-                }
-
-                if (is_null($response_tsig) == true)
-                {
-                    $this->last_exception = new \NetDNS2\Exception('TSIG response validation failed: no TSIG record in response.',
-                        \NetDNS2\ENUM\Error::INT_INVALID_PACKET, null, $_request, $response);
-
-                    $this->last_exception_list[$ns] = $this->last_exception;
-                    continue;
-                }
-
-                if ($response_tsig->verify($response, $this->auth_signature->key, $request_mac) == false)
-                {
-                    $this->last_exception = new \NetDNS2\Exception('TSIG response validation failed: invalid MAC or time window exceeded.',
-                        \NetDNS2\ENUM\Error::INT_INVALID_PACKET, null, $_request, $response);
-
-                    $this->last_exception_list[$ns] = $this->last_exception;
-                    continue;
-                }
             }
 
             break;
@@ -945,7 +1115,7 @@ class Client
         //
         // grab the last error message off the socket
         //
-        $last_error = $this->sock[$_proto][$_ns]->last_error;
+        $last_error = $this->sock[$_proto][$_ns]->last_error ?? 'short or empty response from name server';
 
         //
         // remove it from the socket cache; this will call the destructor, which calls close() on the socket
@@ -956,6 +1126,78 @@ class Client
         // throw the error provided
         //
         throw new \NetDNS2\Exception($last_error, $_error);
+    }
+
+    /**
+     * reads a response off a socket, discarding any message whose header id doesn't match the
+     * request that was just sent, until a matching one arrives or the timeout is spent.
+     *
+     * sockets are cached and reused for subsequent requests, so a stray message - a duplicate,
+     * or a late answer to a request that already timed out - can be sitting at the head of the
+     * receive queue waiting to be handed to this request. taking it would leave every following
+     * request reading the previous request's answer, one message behind forever (issue #189).
+     * RFC 5452 §9.1 (and RFC 7766 §7 for TCP) require an unsolicited message to be discarded
+     * rather than accepted.
+     *
+     * @param int    $_proto      the protocol of the socket
+     * @param string $_ns         the name server to use for the request
+     * @param string $_data       the request data that was written to the socket
+     * @param float  $_start_time the time the request was sent, used to bound the discard loop
+     * @param int    &$_size      the size of the message read is passed back
+     *
+     * @throws \NetDNS2\Exception
+     *
+     */
+    private function readMatchingResponse(int $_proto, string $_ns, string $_data, float $_start_time, int &$_size): string
+    {
+        //
+        // the id of the request that was written; the first two octets of a DNS message are
+        // the header id, and sendPacket() guarantees $_data is at least a full header long.
+        //
+        $request_id = unpack('n', substr($_data, 0, 2));
+        if ($request_id === false)
+        {
+            throw new \NetDNS2\Exception('failed to read the id from the request data.', \NetDNS2\ENUM\Error::INT_INVALID_PACKET);
+        }
+
+        $max_size = ($this->dnssec == true || count($this->edns->opts) > 0) ? $this->dnssec_payload_size : \NetDNS2\Header::DNS_MAX_UDP_SIZE;
+
+        while(1)
+        {
+            $result = $this->sock[$_proto][$_ns]->read($_size, $max_size);
+
+            //
+            // a UDP datagram shorter than a header can't be the answer; treat it as a stray message, so a
+            // sender that doesn't know the id can't end the request with it
+            //
+            if ( ($result === false) || (($_size < \NetDNS2\Header::DNS_HEADER_SIZE) && ($_proto != \NetDNS2\Socket::SOCK_DGRAM)) )
+            {
+                $this->generateError($_proto, $_ns, \NetDNS2\ENUM\Error::INT_FAILED_SOCKET);
+            }
+
+            //
+            // compare on the raw octets, so a malformed stray is dropped without being parsed
+            //
+            if ($_size >= \NetDNS2\Header::DNS_HEADER_SIZE)
+            {
+                $response_id = unpack('n', substr($result, 0, 2));
+
+                if ( ($response_id !== false) && ($response_id[1] == $request_id[1]) )
+                {
+                    return $result;
+                }
+            }
+
+            //
+            // a stale or duplicate message; drop it and read the next one, as long as there is
+            // still time left in the request timeout
+            //
+            if ( (microtime(true) - $_start_time) >= $this->timeout )
+            {
+                throw new \NetDNS2\Exception(sprintf('no response matching the request id was received from %s.', $_ns),
+                    \NetDNS2\ENUM\Error::INT_FAILED_SOCKET);
+            }
+        }
     }
 
     /**
@@ -974,6 +1216,18 @@ class Client
         // grab the start time
         //
         $start_time = microtime(true);
+
+        //
+        // a cached socket is only reused if it was opened with the transport settings in effect now; otherwise drop it (the
+        // destructor closes it), so enabling TLS or changing the port on a live object can't leave requests on an old connection.
+        //
+        if ( (isset($this->sock[\NetDNS2\Socket::SOCK_STREAM][$_ns]) === true) &&
+            (($this->sock[\NetDNS2\Socket::SOCK_STREAM][$_ns] instanceof \NetDNS2\Socket) == true) &&
+            ($this->sock[\NetDNS2\Socket::SOCK_STREAM][$_ns]->matches($this->use_tls, $this->dns_port,
+                ($this->use_tls == true) ? $this->tls_context : []) == false) )
+        {
+            unset($this->sock[\NetDNS2\Socket::SOCK_STREAM][$_ns]);
+        }
 
         //
         // see if we already have an open socket from a previous request; if so, try to use that instead of opening a new one.
@@ -1040,27 +1294,69 @@ class Client
                 //
                 // read the data off the socket
                 //
-                $result = $this->sock[\NetDNS2\Socket::SOCK_STREAM][$_ns]->read($size,
-                    ($this->dnssec == true || count($this->edns->opts) > 0) ? $this->dnssec_payload_size : \NetDNS2\Header::DNS_MAX_UDP_SIZE);
-
-                if ( ($result === false) || ($size < \NetDNS2\Header::DNS_HEADER_SIZE) )    // @phpstan-ignore-line
+                if (is_null($response) == true)
                 {
                     //
-                    // if we get an error, then keeping this socket around for a future request, could cause an error- for example,
-                    // https://github.com/mikepultz/netdns2/issues/61
+                    // the first message of the transfer is the one that answers our request,
+                    // so any stale message queued ahead of it is discarded (issue #189). the
+                    // continuation messages that follow belong to this transfer and are read
+                    // as-is.
                     //
-                    // in this case, the connection was timing out, which once it did finally respond, left data on the socket, which could be captured
-                    // on a subsequent request.
-                    //
-                    // since there's no way to "reset" a socket, the only thing we can do it close it.
-                    //
-                    $this->generateError(\NetDNS2\Socket::SOCK_STREAM, $_ns, \NetDNS2\ENUM\Error::INT_FAILED_SOCKET);
+                    $result = $this->readMatchingResponse(\NetDNS2\Socket::SOCK_STREAM, $_ns, $_data, $start_time, $size);
+
+                } else
+                {
+                    $result = $this->sock[\NetDNS2\Socket::SOCK_STREAM][$_ns]->read($size,
+                        ($this->dnssec == true || count($this->edns->opts) > 0) ? $this->dnssec_payload_size : \NetDNS2\Header::DNS_MAX_UDP_SIZE);
+
+                    if ( ($result === false) || ($size < \NetDNS2\Header::DNS_HEADER_SIZE) )
+                    {
+                        //
+                        // if we get an error, then keeping this socket around for a future request, could cause an error- for example,
+                        // https://github.com/mikepultz/netdns2/issues/61
+                        //
+                        // in this case, the connection was timing out, which once it did finally respond, left data on the socket, which could be captured
+                        // on a subsequent request.
+                        //
+                        // since there's no way to "reset" a socket, the only thing we can do it close it.
+                        //
+                        $this->generateError(\NetDNS2\Socket::SOCK_STREAM, $_ns, \NetDNS2\ENUM\Error::INT_FAILED_SOCKET);
+                    }
                 }
 
                 //
-                // parse the first chunk as a packet
+                // parse the first chunk as a packet; on any failure inside the transfer the socket is dropped, since the rest of
+                // the stream would be read by the next request
                 //
-                $chunk = new \NetDNS2\Packet\Response($result, $size);
+                try
+                {
+                    $chunk = new \NetDNS2\Packet\Response($result, $size);
+
+                } catch (\NetDNS2\Exception $e)
+                {
+                    unset($this->sock[\NetDNS2\Socket::SOCK_STREAM][$_ns]);
+                    throw $e;
+                }
+
+                //
+                // a continuation message has to belong to this transfer, and the transfer has to stay inside its limits
+                //
+                if (is_null($response) == false)
+                {
+                    if ( ($chunk->header->id != $response->header->id) || ($chunk->header->qr != \NetDNS2\Header::QR_RESPONSE) ||
+                        ($chunk->header->rcode != \NetDNS2\ENUM\RR\Code::NOERROR) )
+                    {
+                        unset($this->sock[\NetDNS2\Socket::SOCK_STREAM][$_ns]);
+                        throw new \NetDNS2\Exception('invalid message in zone transfer stream.', \NetDNS2\ENUM\Error::INT_INVALID_PACKET);
+                    }
+
+                    if ( ((microtime(true) - $start_time) > $this->axfr_timeout) ||
+                        ((count($response->answer) + count($chunk->answer)) > $this->axfr_max_records) )
+                    {
+                        unset($this->sock[\NetDNS2\Socket::SOCK_STREAM][$_ns]);
+                        throw new \NetDNS2\Exception('zone transfer exceeded the configured limits.', \NetDNS2\ENUM\Error::INT_FAILED_SOCKET);
+                    }
+                }
 
                 //
                 // if this is the first packet, then clone it directly, then go through it to see if there are two SOA records (indicating that it's
@@ -1140,13 +1436,11 @@ class Client
         //
         } else
         {
-            $result = $this->sock[\NetDNS2\Socket::SOCK_STREAM][$_ns]->read($size,
-                ($this->dnssec == true || count($this->edns->opts) > 0) ? $this->dnssec_payload_size : \NetDNS2\Header::DNS_MAX_UDP_SIZE);
-
-            if ( ($result === false) || ($size < \NetDNS2\Header::DNS_HEADER_SIZE) )   // @phpstan-ignore-line
-            {
-                $this->generateError(\NetDNS2\Socket::SOCK_STREAM, $_ns, \NetDNS2\ENUM\Error::INT_FAILED_SOCKET);
-            }
+            //
+            // any stale message left on the connection is discarded rather than accepted as
+            // the answer to this request (issue #189)
+            //
+            $result = $this->readMatchingResponse(\NetDNS2\Socket::SOCK_STREAM, $_ns, $_data, $start_time, $size);
 
             //
             // create the packet object
@@ -1162,7 +1456,14 @@ class Client
         //
         // add the name server that the response came from to the response object, and the socket type that was used.
         //
-        $response->answer_from = $_ns;
+        // answer_from keeps the configured name server value; remote_server records the
+        // address the response actually came off the socket from. these usually refer to the
+        // same host, but differ with DNS redirection / a transparent proxy (issue #183).
+        //
+        $peer = $this->sock[\NetDNS2\Socket::SOCK_STREAM][$_ns]->remoteAddress();
+
+        $response->answer_from        = $_ns;
+        $response->remote_server      = (is_null($peer) == false) ? $peer : $_ns;
         $response->answer_socket_type = \NetDNS2\Socket::SOCK_STREAM;
 
         //
@@ -1224,38 +1525,73 @@ class Client
         }
 
         //
-        // read the content, using select to wait for a response
+        // read the content, using select to wait for a response; any stray datagram queued
+        // ahead of our answer is discarded rather than accepted (issue #189)
         //
-        $size = 0;
-
-        $result = $this->sock[\NetDNS2\Socket::SOCK_DGRAM][$_ns]->read($size,
-            ($this->dnssec == true || count($this->edns->opts) > 0) ? $this->dnssec_payload_size : \NetDNS2\Header::DNS_MAX_UDP_SIZE);
-
-        if (( $result === false) || ($size < \NetDNS2\Header::DNS_HEADER_SIZE))    // @phpstan-ignore-line
+        try
         {
-            $this->generateError(\NetDNS2\Socket::SOCK_DGRAM, $_ns, \NetDNS2\ENUM\Error::INT_FAILED_SOCKET);
+            $size = 0;
+
+            $result = $this->readMatchingResponse(\NetDNS2\Socket::SOCK_DGRAM, $_ns, $_data, $start_time, $size);
+
+            //
+            // create the packet object
+            //
+            $response = new \NetDNS2\Packet\Response($result, $size);
+
+            //
+            // store the query time
+            //
+            $response->response_time = microtime(true) - $start_time;
+
+            //
+            // add the name server that the response came from to the response object, and the socket type that was used.
+            //
+            // answer_from keeps the configured name server value; remote_server records the
+            // address the response actually came off the socket from (issue #183).
+            //
+            $peer = $this->sock[\NetDNS2\Socket::SOCK_DGRAM][$_ns]->remoteAddress();
+
+            $response->answer_from        = $_ns;
+            $response->remote_server      = (is_null($peer) == false) ? $peer : $_ns;
+            $response->answer_socket_type = \NetDNS2\Socket::SOCK_DGRAM;
+
+        } finally
+        {
+            //
+            // rotate the UDP source port on every outcome, not only on success: unless the caller pinned a fixed local port,
+            // drop the cached datagram socket so the next query opens a new OS-chosen ephemeral source port. reusing a single
+            // port for the lifetime of the resolver would let an attacker who learns it collapse spoofing entropy to just the
+            // 16-bit query id (RFC 5452).
+            //
+            if ($this->local_port == 0)
+            {
+                unset($this->sock[\NetDNS2\Socket::SOCK_DGRAM][$_ns]);
+            }
         }
-
-        //
-        // create the packet object
-        //
-        $response = new \NetDNS2\Packet\Response($result, $size);
-
-        //
-        // store the query time
-        //
-        $response->response_time = microtime(true) - $start_time;
-
-        //
-        // add the name server that the response came from to the response object, and the socket type that was used.
-        //
-        $response->answer_from = $_ns;
-        $response->answer_socket_type = \NetDNS2\Socket::SOCK_DGRAM;
 
         //
         // return the \NetDNS2\Packet\Response object
         //
         return $response;
+    }
+
+    /**
+     * true when $_url has the same scheme, host and port as $_base (a redirect that stays on the configured DoH endpoint)
+     *
+     */
+    private static function sameOrigin(string $_base, string $_url): bool
+    {
+        $a = parse_url($_base);
+        $b = parse_url($_url);
+
+        if ( ($a === false) || ($b === false) || (isset($a['host']) == false) || (isset($b['host']) == false) )
+        {
+            return false;
+        }
+
+        return ( (strtolower($a['scheme'] ?? '') == 'https') && (strtolower($b['scheme'] ?? '') == 'https') &&
+            (strtolower($a['host']) == strtolower($b['host'])) && (($a['port'] ?? 443) == ($b['port'] ?? 443)) );
     }
 
     /**
@@ -1291,7 +1627,8 @@ class Client
         $start_time = microtime(true);
 
         //
-        // set up cURL; right now we only support POST requests to "standard" RFC 8484 configured DoH endpoints
+        // set up cURL; we support both POST (default) and GET requests to "standard" RFC 8484
+        // configured DoH endpoints, selected via the doh_method option.
         //
         // the assumption is the DNS servers provided has as URL template that matches one defined in section 4.1.1,
         // e.g. "https://cloudflare-dns.com/dns-query"
@@ -1299,16 +1636,90 @@ class Client
         $c = curl_init();
 
         curl_setopt($c, CURLOPT_URL, $_ns);
-        curl_setopt($c, CURLOPT_RETURNTRANSFER, true);      // return the data
-        curl_setopt($c, CURLOPT_FOLLOWLOCATION, true);      // follow redirects by default
-        curl_setopt($c, CURLOPT_MAXREDIRS, 5);              // but limit redirects to 5 so it doesn't get crazy
-        curl_setopt($c, CURLOPT_POST, true);
-        curl_setopt($c, CURLOPT_POSTFIELDS, $_data);
-        curl_setopt($c, CURLOPT_HTTPHEADER, [
 
-            'Accept: application/dns-message',
-            'Content-Type: application/dns-message'
-        ]);
+        //
+        // cURL doesn't follow redirects itself: a redirect is followed below only when it stays on the configured endpoint's
+        // scheme, host and port, so an endpoint cannot bounce the request (and the DNS query in its body) to another host.
+        //
+        curl_setopt($c, CURLOPT_FOLLOWLOCATION, false);
+
+        //
+        // a DNS message can never be larger than 65535 octets; stop the transfer as soon as the body goes past that, instead of
+        // buffering whatever the endpoint sends
+        //
+        $result = '';
+
+        curl_setopt($c, CURLOPT_MAXFILESIZE, 65535);
+        curl_setopt($c, CURLOPT_WRITEFUNCTION, function(\CurlHandle $_c, string $_chunk) use (&$result): int
+        {
+            //
+            // returning less than the chunk size makes cURL stop the transfer with CURLE_WRITE_ERROR
+            //
+            if ((strlen($result) + strlen($_chunk)) > 65535)
+            {
+                return 0;
+            }
+
+            $result .= $_chunk;
+
+            return strlen($_chunk);
+        });
+
+        //
+        // restrict the request and any redirects to HTTPS so a misbehaving or malicious
+        // endpoint cannot downgrade the DoH POST to plaintext http:// or bounce it to an
+        // internal address (SSRF). RFC 8484 is HTTPS-only anyway.
+        //
+        curl_setopt($c, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
+        curl_setopt($c, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTPS);
+
+        //
+        // verify the peer certificate and host name by default. honor the same tls_context
+        // escape hatch used for DoT so users testing against a self-signed DoH server can
+        // opt out (issue #184) - this is NOT recommended for production.
+        //
+        //
+        // the two settings are independent, as they are for DoT in PHP's stream layer: turning off verify_peer leaves the
+        // host name check on unless verify_peer_name is turned off as well
+        //
+        $verify_peer = (isset($this->tls_context['verify_peer']) == true) ? (bool)$this->tls_context['verify_peer'] : true;
+        $verify_host = (isset($this->tls_context['verify_peer_name']) == true) ? (bool)$this->tls_context['verify_peer_name'] : true;
+
+        curl_setopt($c, CURLOPT_SSL_VERIFYPEER, $verify_peer);
+        curl_setopt($c, CURLOPT_SSL_VERIFYHOST, ($verify_host == true) ? 2 : 0);
+
+        if (strtoupper($this->doh_method) == 'GET')
+        {
+            //
+            // RFC 8484 section 4.1: a GET query should carry id 0, so the same question gives the same URL and HTTP caches
+            // can serve it. a signed query keeps its id, since the signature covers it.
+            //
+            if ( (($this->auth_signature instanceof \NetDNS2\RR\TSIG) == false) && (($this->auth_signature instanceof \NetDNS2\RR\SIG) == false) )
+            {
+                $_data = "\x00\x00" . substr($_data, 2);
+            }
+
+            //
+            // RFC 8484 GET: the wire query is base64url-encoded (no padding) into the ?dns=
+            // query-string parameter
+            //
+            $dns = rtrim(strtr(base64_encode($_data), '+/', '-_'), '=');
+            $sep = (strpos($_ns, '?') === false) ? '?' : '&';
+
+            curl_setopt($c, CURLOPT_URL, $_ns . $sep . 'dns=' . $dns);
+            curl_setopt($c, CURLOPT_HTTPGET, true);
+            curl_setopt($c, CURLOPT_HTTPHEADER, [ 'Accept: application/dns-message' ]);
+
+        } else
+        {
+            curl_setopt($c, CURLOPT_POST, true);
+            curl_setopt($c, CURLOPT_POSTFIELDS, $_data);
+            curl_setopt($c, CURLOPT_HTTPHEADER, [
+
+                'Accept: application/dns-message',
+                'Content-Type: application/dns-message'
+            ]);
+        }
 
         //
         // convert the seconds + microseconds float to milliseconds
@@ -1348,27 +1759,82 @@ class Client
         }
 
         //
-        // execute the cURL request
+        // execute the cURL request; follow at most 5 redirects, and only within the same origin
         //
-        $result = curl_exec($c);
-        if ($result === false)
+        for($hops = 0; ; $hops++)
         {
-            throw new \NetDNS2\Exception(sprintf('curl failed with response: %s', curl_error($c)), \NetDNS2\ENUM\Error::INT_FAILED_CURL);
+            $result = '';
+
+            if (curl_exec($c) === false)
+            {
+                //
+                // CURLE_FILESIZE_EXCEEDED for a declared length over the limit, CURLE_WRITE_ERROR when the write callback
+                // stopped the transfer
+                //
+                if (in_array(curl_errno($c), [ CURLE_FILESIZE_EXCEEDED, CURLE_WRITE_ERROR ], true) == true)
+                {
+                    throw new \NetDNS2\Exception(sprintf('the DoH response from %s is larger than the maximum DNS message size.', $_ns),
+                        \NetDNS2\ENUM\Error::INT_INVALID_PACKET);
+                }
+
+                throw new \NetDNS2\Exception(sprintf('curl failed with response: %s', curl_error($c)), \NetDNS2\ENUM\Error::INT_FAILED_CURL);
+            }
+
+            $code = curl_getinfo($c, CURLINFO_HTTP_CODE);
+
+            if ( ($code >= 300) && ($code < 400) && ($hops < 5) )
+            {
+                $next = curl_getinfo($c, CURLINFO_REDIRECT_URL);
+
+                if ( (is_string($next) == true) && (strlen($next) > 0) && (self::sameOrigin($_ns, $next) == true) )
+                {
+                    curl_setopt($c, CURLOPT_URL, $next);
+                    continue;
+                }
+            }
+
+            break;
         }
 
         //
         // get the response code
         //
-        $code = curl_getinfo($c, CURLINFO_HTTP_CODE);
         if ($code != 200)
         {
-            throw new \NetDNS2\Exception(sprintf('curl failed with response code %d on host %s: %s', $code, $_ns, curl_error($c)), \NetDNS2\ENUM\Error::INT_FAILED_CURL);
+            //
+            // only append the cURL error text when there is one, so we don't leave a
+            // dangling colon when the failure is purely an HTTP status (issue #185).
+            //
+            $err = curl_error($c);
+
+            throw new \NetDNS2\Exception(
+                sprintf('curl failed with response code %d on host %s%s', $code, $_ns, (strlen($err) > 0) ? ': ' . $err : ''),
+                \NetDNS2\ENUM\Error::INT_FAILED_CURL
+            );
         }
 
         //
         // create the packet object
         //
         $response = new \NetDNS2\Packet\Response(strval($result), strlen(strval($result)));
+
+        //
+        // the response must answer the request we sent. HTTPS authenticates the endpoint, not
+        // that the body it returned answers the question we asked, so the id is checked here
+        // the same way the socket transports check it in readMatchingResponse(). there is no
+        // receive queue to drain over HTTP, so a mismatch is simply an error.
+        //
+        $request_id = unpack('n', substr($_data, 0, 2));
+        if ($request_id === false)
+        {
+            throw new \NetDNS2\Exception('failed to read the id from the request data.', \NetDNS2\ENUM\Error::INT_INVALID_PACKET);
+        }
+
+        if ($response->header->id != $request_id[1])
+        {
+            throw new \NetDNS2\Exception(sprintf('invalid header: the request and response id do not match on host %s.', $_ns),
+                \NetDNS2\ENUM\Error::INT_INVALID_PACKET);
+        }
 
         //
         // store the query time
@@ -1378,7 +1844,13 @@ class Client
         //
         // add the name server that the response came from to the response object, and the socket type that was used.
         //
-        $response->answer_from = $_ns;
+        // answer_from keeps the configured endpoint URL; for DoH the address the response
+        // actually came from is the IP cURL connected to (CURLINFO_PRIMARY_IP), issue #183.
+        //
+        $primary_ip = curl_getinfo($c, CURLINFO_PRIMARY_IP);
+
+        $response->answer_from        = $_ns;
+        $response->remote_server      = (is_string($primary_ip) == true) && (strlen($primary_ip) > 0) ? $primary_ip : $_ns;
         $response->answer_socket_type = \NetDNS2\Socket::SOCK_DGRAM;
 
         //

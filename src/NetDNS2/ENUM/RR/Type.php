@@ -98,10 +98,10 @@ enum Type: int
     case EUI48      = 108;      // RFC 7043
     case EUI64      = 109;      // RFC 7043
                                 // 110 - 127 unassigned
-    case NXNAME     = 128;      // Not Implemented yet
+    case NXNAME     = 128;      // RFC 9824 - Compact Denial of Existence (pseudo-type, bitmap only)
                                 // 129 - 248 unassigned
     case TKEY       = 249;      // RFC 2930
-    case TSIG       = 250;      // RFC 2845
+    case TSIG       = 250;      // RFC 8945
     case IXFR       = 251;      // RFC 1995 - only a full (AXFR) is supported
     case AXFR       = 252;      // RFC 1035
     case MAILB      = 253;      // RFC 883, Not implemented
@@ -113,13 +113,14 @@ enum Type: int
     case DOA        = 259;      // Not implemented yet, https://datatracker.ietf.org/doc/draft-durand-doa-over-dns/02/
     case AMTRELAY   = 260;      // RFC 8777
     case RESINFO    = 261;      // RFC 9606
-    case WALLET     = 262;      // Not Implemented yet
+    case WALLET     = 262;      // IANA RRTYPE 262 - public wallet address (TXT-format)
     case CLA        = 263;      // Not Implemented yet
     case IPN        = 264;      // Not Implemented yet
                                 // 265 - 32767 unassigned
     case TA         = 32768;    // same as DS
     case DLV        = 32769;    // RFC 4431
     case TYPE65534  = 65534;    // Private Bind record
+    case UNKNOWN    = 65535;    // reserved; marks a record of a type with no class here, kept as RFC 3597 opaque data
 
     //
     // is this value a meta/pseudo type?
@@ -210,9 +211,11 @@ enum Type: int
             self::AVC        => \NetDNS2\RR\AVC::class,
             self::AMTRELAY   => \NetDNS2\RR\AMTRELAY::class,
             self::RESINFO    => \NetDNS2\RR\RESINFO::class,
+            self::WALLET     => \NetDNS2\RR\WALLET::class,
             self::TA         => \NetDNS2\RR\TA::class,
             self::DLV        => \NetDNS2\RR\DLV::class,
             self::TYPE65534  => \NetDNS2\RR\TYPE65534::class,
+            self::UNKNOWN    => \NetDNS2\RR\UNKNOWN::class,
             default          => throw new \NetDNS2\Exception(sprintf('unknown or un-supported resource record type: %d', $this->value), \NetDNS2\ENUM\Error::INT_INVALID_TYPE)
         };
     }
@@ -319,7 +322,36 @@ enum Type: int
             self::IPN        => 'IPN',
             self::TA         => 'TA',
             self::DLV        => 'DLV',
-            self::TYPE65534  => 'TYPE65534'
+            self::TYPE65534  => 'TYPE65534',
+            self::UNKNOWN    => 'TYPE65535'
         };
+    }
+
+    /**
+     * returns the mnemonic for a type number, or the RFC 3597 TYPEnnn form when the number has no mnemonic
+     */
+    public static function labelOf(int $_value): string
+    {
+        return self::tryFrom($_value)?->label() ?? 'TYPE' . $_value;
+    }
+
+    /**
+     * returns the type number for a mnemonic or an RFC 3597 TYPEnnn name
+     *
+     * @throws \NetDNS2\Exception
+     */
+    public static function valueOf(string $_label): int
+    {
+        if (self::exists($_label) == true)
+        {
+            return self::set($_label)->value;
+        }
+
+        if ( (preg_match('/^TYPE(\d{1,5})$/i', $_label, $matches) === 1) && (intval($matches[1]) <= 65535) )
+        {
+            return intval($matches[1]);
+        }
+
+        throw new \NetDNS2\Exception(sprintf('invalid resource record type: %s', $_label), \NetDNS2\ENUM\Error::INT_INVALID_TYPE);
     }
 }

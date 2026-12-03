@@ -128,7 +128,7 @@ class TSIGTest extends \PHPUnit\Framework\TestCase
         // flip the high byte of the 2-byte message ID (bytes 0-1) so the header id
         // no longer matches the original_id stored in the TSIG rdata
         //
-        $data[0] = chr(ord($data[0]) ^ 0xFF);
+        $data[0] = chr((ord($data[0]) ^ 0xFF) & 0xff);
 
         $response = new \NetDNS2\Packet\Response($data, strlen($data));
 
@@ -152,8 +152,11 @@ class TSIGTest extends \PHPUnit\Framework\TestCase
             \NetDNS2\RR\TSIG::HMAC_SHA1,
             \NetDNS2\RR\TSIG::HMAC_SHA224,
             \NetDNS2\RR\TSIG::HMAC_SHA256,
+            \NetDNS2\RR\TSIG::HMAC_SHA256_128,
             \NetDNS2\RR\TSIG::HMAC_SHA384,
+            \NetDNS2\RR\TSIG::HMAC_SHA384_192,
             \NetDNS2\RR\TSIG::HMAC_SHA512,
+            \NetDNS2\RR\TSIG::HMAC_SHA512_256,
         ];
 
         $key = base64_encode('test_secret_key_netdns2');
@@ -177,6 +180,47 @@ class TSIGTest extends \PHPUnit\Framework\TestCase
                 $response_tsig->verify($response, $key),
                 sprintf('TSIGTest: verify() failed for algorithm %s', $algorithm)
             );
+        }
+    }
+
+    /**
+     * function to test that the RFC 8945 truncated HMAC variants produce a MAC of the
+     * correct fixed length (the leftmost N octets of the full HMAC).
+     *
+     * @return void
+     * @access public
+     *
+     */
+    public function testTruncatedHMACMacLength()
+    {
+        $cases = [
+            \NetDNS2\RR\TSIG::HMAC_SHA256_128 => 16,
+            \NetDNS2\RR\TSIG::HMAC_SHA384_192 => 24,
+            \NetDNS2\RR\TSIG::HMAC_SHA512_256 => 32,
+        ];
+
+        $key = base64_encode('test_secret_key_netdns2');
+
+        foreach($cases as $algorithm => $expected_len)
+        {
+            $tsig = new \NetDNS2\RR\TSIG();
+            $tsig->factory('mykey', $algorithm, $key);
+
+            $request = new \NetDNS2\Packet\Request('example.com', 'A', 'IN');
+            $request->additional[]    = $tsig;
+            $request->header->arcount = 1;
+
+            $data     = $request->get();
+            $response = new \NetDNS2\Packet\Response($data, strlen($data));
+
+            /** @var \NetDNS2\RR\TSIG $response_tsig */
+            $response_tsig = $response->additional[0];
+
+            $this->assertSame($expected_len, $response_tsig->mac_size,
+                sprintf('TSIGTest: truncated MAC length wrong for %s', $algorithm));
+
+            $this->assertTrue($response_tsig->verify($response, $key),
+                sprintf('TSIGTest: verify() failed for truncated algorithm %s', $algorithm));
         }
     }
 }

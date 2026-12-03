@@ -159,7 +159,10 @@ class DNSKEY extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least 4 octets of flags, protocol and algorithm
+        //
+        if ($this->rdlength < 4)
         {
             return false;
         }

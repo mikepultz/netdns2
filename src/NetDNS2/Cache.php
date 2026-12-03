@@ -105,14 +105,18 @@ abstract class Cache
         ];
 
         //
-        // dynamically add all RR types so we don't need to maintain a hard-coded list
+        // dynamically add all RR types, and the EDNS option classes the parser creates from OPT records, so we don't need to
+        // maintain a hard-coded list
         //
-        $files = glob(__DIR__ . '/RR/*.php');
-        if ($files !== false)
+        foreach([ '/RR/*.php' => 'NetDNS2\\RR\\', '/RR/OPT/*.php' => 'NetDNS2\\RR\\OPT\\' ] as $pattern => $namespace)
         {
-            foreach($files as $file)
+            $files = glob(__DIR__ . $pattern);
+            if ($files !== false)
             {
-                self::$allowed_classes[] = 'NetDNS2\\RR\\' . basename($file, '.php');
+                foreach($files as $file)
+                {
+                    self::$allowed_classes[] = $namespace . basename($file, '.php');
+                }
             }
         }
 
@@ -180,14 +184,6 @@ abstract class Cache
     protected function calculate_ttl(\NetDNS2\Packet\Response $_data): int
     {
         //
-        // if there's an override for the TTL, use that instead
-        //
-        if (isset($this->m_options['ttl_override']) === true)
-        {
-            return $this->m_options['ttl_override'];
-        }
-
-        //
         // default time to live
         //
         $ttl = 86400 * 365;
@@ -205,6 +201,49 @@ abstract class Cache
             {
                 $ttl = $rr->ttl;
             }
+        }
+
+        //
+        // an empty answer is a negative response: its lifetime comes from the SOA in the authority section (RFC 2308), and
+        // without one it is not cached at all
+        //
+        if (count($_data->answer) == 0)
+        {
+            $ttl = 0;
+
+            foreach($_data->authority as $rr)
+            {
+                if ($rr instanceof \NetDNS2\RR\SOA)
+                {
+                    $ttl = min($rr->ttl, $rr->minimum);
+                    break;
+                }
+            }
+        }
+
+        //
+        // if there's an override for the TTL, use that instead; it is clamped like any other TTL
+        //
+        if (isset($this->m_options['ttl_override']) === true)
+        {
+            $ttl = intval($this->m_options['ttl_override']);
+        }
+
+        //
+        // clamp the TTL: never negative, and never longer than a sane maximum (default one
+        // year, overridable via the 'max_ttl' option). this prevents a malicious or buggy
+        // authoritative server from pinning a (potentially poisoned) answer in the cache for
+        // an unreasonable length of time via an oversized TTL.
+        //
+        $max = isset($this->m_options['max_ttl']) ? intval($this->m_options['max_ttl']) : (86400 * 365);
+
+        if ($ttl > $max)
+        {
+            $ttl = $max;
+        }
+        if ($ttl < 0)
+        {
+            $ttl = 0;
         }
 
         return $ttl;

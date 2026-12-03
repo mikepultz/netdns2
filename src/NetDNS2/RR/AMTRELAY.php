@@ -134,7 +134,10 @@ final class AMTRELAY extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least 2 octets of precedence and discovery/type
+        //
+        if ($this->rdlength < 2)
         {
             return false;
         }

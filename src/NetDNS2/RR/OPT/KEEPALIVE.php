@@ -57,6 +57,14 @@ final class KEEPALIVE extends \NetDNS2\RR\OPT
             return true;
         }
 
+        //
+        // the timeout is 2 octets (RFC 7828)
+        //
+        if (strlen($this->option_data) != 2)
+        {
+            return false;
+        }
+
         $val = unpack('nx', $this->option_data);
         if ($val == false)
         {

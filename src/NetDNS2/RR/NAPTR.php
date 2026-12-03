@@ -107,7 +107,10 @@ final class NAPTR extends \NetDNS2\RR
      */
     protected function rrSet(\NetDNS2\Packet &$_packet): bool
     {
-        if ($this->rdlength == 0)
+        //
+        // the record has to hold at least 4 octets of order and preference, three character-strings and at least the root label of the replacement
+        //
+        if ($this->rdlength < 8)
         {
             return false;
         }

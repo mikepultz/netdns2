@@ -37,7 +37,7 @@ final class ECS extends \NetDNS2\RR\OPT
     /**
      * the IP family (1=IPv4, 2=IPv6)
      */
-    protected int $family;
+    protected int $family = 0;
 
     /**
      * the source prefix value (depends on famiy)
@@ -147,6 +147,14 @@ final class ECS extends \NetDNS2\RR\OPT
             return true;
         }
 
+        //
+        // family (2 octets) and the source and scope prefix lengths (1 octet each)
+        //
+        if (strlen($this->option_data) < 4)
+        {
+            return false;
+        }
+
         $val = unpack('nx/Cy/Cz', $this->option_data);
         if ($val == false)
         {
@@ -195,6 +203,17 @@ final class ECS extends \NetDNS2\RR\OPT
      */
     protected function rrGet(\NetDNS2\Packet &$_packet): string
     {
+        //
+        // an option that was parsed with no body has no address to encode
+        //
+        if (isset($this->address) == false)
+        {
+            $this->option_data   = '';
+            $this->option_length = 0;
+
+            return parent::rrGet($_packet);
+        }
+
         //
         // add the integer values
         //

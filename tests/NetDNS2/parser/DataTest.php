@@ -21,8 +21,8 @@ class DataTest extends \PHPUnit\Framework\TestCase
     /**
      * function to test that a self-referential compression pointer does not cause infinite recursion
      *
-     * The cycle detection code in Data::_decode() must detect the loop and return the labels
-     * collected so far, rather than recursing infinitely.
+     * The cycle detection code in Data::_decode() must detect the loop and refuse the name,
+     * rather than recursing infinitely.
      *
      * Packet layout (18 bytes total):
      *   bytes  0-11: DNS header  (qdcount=1, all other counts 0)
@@ -45,12 +45,12 @@ class DataTest extends \PHPUnit\Framework\TestCase
         $data .= pack('nn', 1, 1);   // QTYPE=A(1), QCLASS=IN(1)
 
         //
-        // without cycle detection this would recurse infinitely; the parser must complete normally
+        // without cycle detection this would recurse infinitely; the name is malformed and refused
         //
-        $response = new \NetDNS2\Packet\Response($data, strlen($data));
+        $this->expectException(\NetDNS2\Exception::class);
+        $this->expectExceptionCode(\NetDNS2\ENUM\Error::INT_PARSE_ERROR->value);
 
-        $this->assertSame(1, $response->header->qdcount);
-        $this->assertCount(1, $response->question);
+        new \NetDNS2\Packet\Response($data, strlen($data));
     }
 
     /**
@@ -261,7 +261,7 @@ class DataTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
-     * function to test that a two-node pointer cycle is detected and parsing completes
+     * function to test that a two-node pointer cycle is detected and the name refused
      *
      * Packet layout (24 bytes total):
      *   bytes  0-11: DNS header  (qdcount=1)
@@ -270,9 +270,8 @@ class DataTest extends \PHPUnit\Framework\TestCase
      *   bytes 18-21: \x03foo    — label "foo"
      *   bytes 22-23: \xC0\x0C  — pointer back to offset 12 (creates a cycle: 12→18→12)
      *
-     * The decoder follows: offset-12 → pointer(18) → label "foo" → pointer(12) → cycle detected → done
-     * QNAME resolves to "foo"; packet offset advances past the initial 2-byte pointer to 14,
-     * so QTYPE and QCLASS are parsed correctly.
+     * The decoder follows: offset-12 → pointer(18) → label "foo" → pointer(12) → cycle detected →
+     * INT_PARSE_ERROR.
      *
      * @return void
      * @access public
@@ -292,11 +291,84 @@ class DataTest extends \PHPUnit\Framework\TestCase
         $data .= "\xC0\x0C";        // pointer back to offset 12 at offsets 22-23 (cycle)
 
         //
-        // cycle detection terminates the recursive decode; parsing must complete without exception
+        // cycle detection ends the decode, and the malformed name is refused
         //
-        $response = new \NetDNS2\Packet\Response($data, strlen($data));
+        $this->expectException(\NetDNS2\Exception::class);
+        $this->expectExceptionCode(\NetDNS2\ENUM\Error::INT_PARSE_ERROR->value);
 
-        $this->assertSame(1, $response->header->qdcount);
-        $this->assertCount(1, $response->question);
+        new \NetDNS2\Packet\Response($data, strlen($data));
+    }
+
+    /**
+     * function to test that a domain name whose assembled length exceeds the RFC 1035
+     * 255-octet limit is rejected rather than parsed (audit finding H1).
+     *
+     * Four 63-octet labels and the root octet = 257 wire octets, over the 255 limit.
+     *
+     * @return void
+     * @access public
+     *
+     */
+    public function testOverlongNameThrows()
+    {
+        $label = "\x3f" . str_repeat('a', 63);   // 63-octet label (length byte 0x3f + 63 chars)
+
+        $data  = pack('n', 0x1234);  // id
+        $data .= pack('n', 0x0100);  // flags
+        $data .= pack('n', 1);       // qdcount
+        $data .= pack('n', 0);       // ancount
+        $data .= pack('n', 0);       // nscount
+        $data .= pack('n', 0);       // arcount
+        $data .= $label . $label . $label . $label . "\x00";   // QNAME: 4x63 octets (over 255)
+        $data .= pack('nn', 1, 1);   // QTYPE=A, QCLASS=IN
+
+        $this->expectException(\NetDNS2\Exception::class);
+        $this->expectExceptionCode(\NetDNS2\ENUM\Error::INT_PARSE_ERROR->value);
+
+        new \NetDNS2\Packet\Response($data, strlen($data));
+    }
+
+    /**
+     * function to test that a long chain of distinct forward compression pointers
+     * terminates instead of recursing until the PHP stack is exhausted (audit finding H1).
+     *
+     * The decoder is now iterative with a bounded follow count, so a crafted chain that
+     * would previously recurse hundreds of frames deep must complete - either by returning
+     * or by throwing a catchable \NetDNS2\Exception - and must never hang or fatal.
+     *
+     * @return void
+     * @access public
+     *
+     */
+    public function testForwardPointerChainTerminates()
+    {
+        $data  = pack('n', 0x1234);  // id
+        $data .= pack('n', 0x0100);  // flags
+        $data .= pack('n', 1);       // qdcount
+        $data .= pack('n', 0);       // ancount
+        $data .= pack('n', 0);       // nscount
+        $data .= pack('n', 0);       // arcount
+
+        //
+        // 250 pointers at offsets 12,14,16,... each pointing to the next, ending in a root
+        // label; without the iterative rewrite this would recurse ~250 stack frames deep.
+        // a compression pointer is encoded as 0xC000 | target_offset.
+        //
+        for ($k = 0; $k < 250; $k++)
+        {
+            $target = 12 + ($k + 1) * 2;
+            $data  .= pack('n', 0xc000 | $target);
+        }
+        $data .= "\x00";
+        $data .= pack('nn', 1, 1);
+
+        //
+        // decoding has to stop at the 128-pointer cap with a catchable exception, rather than
+        // hanging, exhausting the stack, or returning a name cut short
+        //
+        $this->expectException(\NetDNS2\Exception::class);
+        $this->expectExceptionCode(\NetDNS2\ENUM\Error::INT_PARSE_ERROR->value);
+
+        new \NetDNS2\Packet\Response($data, strlen($data));
     }
 }

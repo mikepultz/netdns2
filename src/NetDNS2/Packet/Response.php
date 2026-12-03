@@ -24,12 +24,20 @@ final class Response extends \NetDNS2\Packet
     public string $answer_from;
 
     /**
+     * The address the response actually came from - the peer address of the socket the
+     * response was read off (or the endpoint cURL connected to, for DoH). This is usually
+     * the same host as answer_from, but can differ when answer_from is a hostname or a DoH
+     * URL, or with DNS redirection / a transparent proxy.
+     */
+    public string $remote_server = '';
+
+    /**
      * The socket type the answer came from (TCP/UDP)
      */
     public int $answer_socket_type;
 
     /**
-     * The query response time in microseconds
+     * The query response time in seconds (microtime(true) deltas, so fractional)
      */
     public float $response_time = 0;
 

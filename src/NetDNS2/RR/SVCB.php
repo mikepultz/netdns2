@@ -34,6 +34,8 @@ class SVCB extends \NetDNS2\RR
     public const SVCB_PARAM_DOHPATH             = 7;        // RFC9461
     public const SVCB_PARAM_OHTTP               = 8;        // RFC9540
     public const SVCB_PARAM_TLS_SUPP_GROUPS     = 9;        // https://www.ietf.org/archive/id/draft-ietf-tls-key-share-prediction-01.html
+    public const SVCB_PARAM_DOCPATH             = 10;       // RFC9953
+    public const SVCB_PARAM_PVD                 = 11;       // draft-ietf-intarea-proxy-config-13
                                                             // 65280-65534 private use
     public const SVCB_PARAM_RESERVED            = 65535;
 
@@ -51,7 +53,9 @@ class SVCB extends \NetDNS2\RR
         self::SVCB_PARAM_IPV6HINT           => 'ipv6hint',
         self::SVCB_PARAM_DOHPATH            => 'dohpath',
         self::SVCB_PARAM_OHTTP              => 'ohttp',
-        self::SVCB_PARAM_TLS_SUPP_GROUPS    => 'tls-supported-groups'
+        self::SVCB_PARAM_TLS_SUPP_GROUPS    => 'tls-supported-groups',
+        self::SVCB_PARAM_DOCPATH            => 'docpath',
+        self::SVCB_PARAM_PVD                => 'pvd'
     ];
 
     /**
@@ -68,7 +72,9 @@ class SVCB extends \NetDNS2\RR
         'ipv6hint'              => self::SVCB_PARAM_IPV6HINT,
         'dohpath'               => self::SVCB_PARAM_DOHPATH,
         'ohttp'                 => self::SVCB_PARAM_OHTTP,
-        'tls-supported-groups'  => self::SVCB_PARAM_TLS_SUPP_GROUPS
+        'tls-supported-groups'  => self::SVCB_PARAM_TLS_SUPP_GROUPS,
+        'docpath'               => self::SVCB_PARAM_DOCPATH,
+        'pvd'                   => self::SVCB_PARAM_PVD
     ];
 
     /**
@@ -94,30 +100,29 @@ class SVCB extends \NetDNS2\RR
     private static function service_id_to_name(int $_service): string
     {
         //
-        // private use range
+        // one of the defined values; any other key is written in the generic keyNNNNN form (RFC 9460 section 2.1)
         //
-        if ( ($_service >= 65280) && ($_service <= 65534) )
-        {
-            return 'key' . $_service;
-
-        //
-        // one of the defined values
-        //
-        } elseif (isset(self::$param_id_to_name[$_service]) === true)
-        {
-            return self::$param_id_to_name[$_service];
-        }
-
-        throw new \NetDNS2\Exception(sprintf('unsupported sevice id value provided: %d', $_service), \NetDNS2\ENUM\Error::INT_PARSE_ERROR);
+        return self::$param_id_to_name[$_service] ?? 'key' . $_service;
     }
+    /**
+     * the key to dispatch a parameter on: its number, or -1 for a parameter in the generic keyNNNNN form, whose value is
+     * kept as raw octets whatever the key
+     *
+     * @throws \NetDNS2\Exception
+     */
+    private static function service_case(string $_service): int
+    {
+        return (strncasecmp($_service, 'key', 3) == 0) ? -1 : self::service_name_to_id($_service);
+    }
+
     private static function service_name_to_id(string $_service): int
     {
         //
-        // private use range
+        // the generic keyNNNNN form, for any key (RFC 9460 section 2.1)
         //
-        if (strncasecmp($_service, 'key', 3) == 0)
+        if ( (preg_match('/^key(\d{1,5})$/i', $_service, $matches) === 1) && (intval($matches[1]) <= 65535) )
         {
-            return intval(str_replace('key', '', $_service));
+            return intval($matches[1]);
 
         //
         // one of the defined values
@@ -139,7 +144,7 @@ class SVCB extends \NetDNS2\RR
 
         foreach($this->svc_params as $service => $values)
         {
-            switch(self::service_name_to_id($service))
+            switch(self::service_case($service))
             {
                 case self::SVCB_PARAM_MANDATORY:
                 case self::SVCB_PARAM_IPV4HINT:
@@ -151,18 +156,47 @@ class SVCB extends \NetDNS2\RR
                 break;
                 case self::SVCB_PARAM_ALPN:
                 {
-                    $out .= ' ' . $service . '="' . implode(',', $values) . '"';
+                    //
+                    // escape each id, and the commas inside it, so the list splits back into the same ids
+                    //
+                    $out .= ' ' . $service . '="' . implode(',', array_map(function(string $_id): string
+                    {
+                        return \NetDNS2\RR::escapeString($_id, ',');
+
+                    }, $values)) . '"';
                 }
                 break;
                 case self::SVCB_PARAM_PORT:
                 case self::SVCB_PARAM_ECH:
-                case self::SVCB_PARAM_DOHPATH:
                 {
                     $out .= ' ' . $service . '=' . $values;
                 }
                 break;
+                case self::SVCB_PARAM_DOHPATH:
+                {
+                    //
+                    // written as it is when it needs no escapes and has no spaces; otherwise quoted and escaped
+                    //
+                    $escaped = \NetDNS2\RR::escapeString($values);
+
+                    $out .= ' ' . $service . '=' . ( (($escaped === $values) && (strpos($values, ' ') === false)) ? $values : '"' . $escaped . '"' );
+                }
+                break;
+                case self::SVCB_PARAM_DOCPATH:
+                {
+                    //
+                    // a comma list of path segments, escaped like the alpn ids; the root path is an empty list
+                    //
+                    $out .= ' ' . $service . '="' . implode(',', array_map(function(string $_segment): string
+                    {
+                        return \NetDNS2\RR::escapeString($_segment, ',');
+
+                    }, $values)) . '"';
+                }
+                break;
                 case self::SVCB_PARAM_NO_DEFAULT_ALPN:
                 case self::SVCB_PARAM_OHTTP:
+                case self::SVCB_PARAM_PVD:
                 {
                     $out .= ' ' . $service;
                 }
@@ -171,7 +205,7 @@ class SVCB extends \NetDNS2\RR
                 {
                     if (strncmp($service, 'key', 3) == 0)
                     {
-                        $out .= ' ' . $service . '="' . $values . '"';
+                        $out .= ' ' . $service . '="' . \NetDNS2\RR::escapeString($values) . '"';
                     }
                 }
                 break;
@@ -179,6 +213,56 @@ class SVCB extends \NetDNS2\RR
         }
 
         return $out;
+    }
+
+    /**
+     * remove one pair of surrounding quotes from a parameter value
+     *
+     */
+    private function unquote(string $_value): string
+    {
+        if ( (strlen($_value) >= 2) && ($_value[0] == '"') && ($_value[strlen($_value) - 1] == '"') )
+        {
+            return substr($_value, 1, -1);
+        }
+
+        return $_value;
+    }
+
+    /**
+     * split a value list on its unescaped commas, and undo the escapes of each item
+     *
+     * @return list<string>
+     *
+     * @throws \NetDNS2\Exception
+     */
+    private function splitList(string $_value): array
+    {
+        $items = [];
+        $item  = '';
+        $len   = strlen($_value);
+
+        for($i=0; $i<$len; $i++)
+        {
+            if ($_value[$i] == '\\')
+            {
+                $item .= substr($_value, $i, 2);
+                $i++;
+
+            } elseif ($_value[$i] == ',')
+            {
+                $items[] = \NetDNS2\Data::unescapeLabel($item);
+                $item    = '';
+
+            } else
+            {
+                $item .= $_value[$i];
+            }
+        }
+
+        $items[] = \NetDNS2\Data::unescapeLabel($item);
+
+        return $items;
     }
 
     /**
@@ -207,13 +291,13 @@ class SVCB extends \NetDNS2\RR
                 $service = strtolower($data);
             }
 
-            switch(self::service_name_to_id($service))
+            switch(self::service_case($service))
             {
                 case self::SVCB_PARAM_MANDATORY:
                 case self::SVCB_PARAM_ALPN:
                 case self::SVCB_PARAM_TLS_SUPP_GROUPS:
                 {
-                    $this->svc_params[$service] = explode(',', trim($values, '"'));
+                    $this->svc_params[$service] = $this->splitList($this->unquote($values));
                 }
                 break;
                 case self::SVCB_PARAM_IPV4HINT:
@@ -240,13 +324,37 @@ class SVCB extends \NetDNS2\RR
                 }
                 break;
                 case self::SVCB_PARAM_ECH:
-                case self::SVCB_PARAM_DOHPATH:
                 {
                     $this->svc_params[$service] = $values;
                 }
                 break;
+                case self::SVCB_PARAM_DOHPATH:
+                {
+                    $this->svc_params[$service] = \NetDNS2\Data::unescapeLabel($this->unquote($values));
+                }
+                break;
+                case self::SVCB_PARAM_DOCPATH:
+                {
+                    //
+                    // RFC 9953: each segment is 1 to 255 octets; an empty value is the root path
+                    //
+                    $value    = $this->unquote($values);
+                    $segments = (strlen($value) > 0) ? $this->splitList($value) : [];
+
+                    foreach($segments as $segment)
+                    {
+                        if ( (strlen($segment) == 0) || (strlen($segment) > 255) )
+                        {
+                            return false;
+                        }
+                    }
+
+                    $this->svc_params[$service] = $segments;
+                }
+                break;
                 case self::SVCB_PARAM_NO_DEFAULT_ALPN:
                 case self::SVCB_PARAM_OHTTP:
+                case self::SVCB_PARAM_PVD:
                 {
                     $this->svc_params[$service] = true;
                 }
@@ -255,7 +363,7 @@ class SVCB extends \NetDNS2\RR
                 {
                     if (strncmp($service, 'key', 3) == 0)
                     {
-                        $this->svc_params[$service] = trim($values, '"');
+                        $this->svc_params[$service] = \NetDNS2\Data::unescapeLabel($this->unquote($values));
                     }
                 }
                 break;
@@ -272,6 +380,14 @@ class SVCB extends \NetDNS2\RR
     {
         if ($this->rdlength > 0)
         {
+            //
+            // the record has to hold at least a 2 octet priority and the root label of the target
+            //
+            if ($this->rdlength < 3)
+            {
+                return false;
+            }
+
             $offset = 0;
 
             //
@@ -295,6 +411,14 @@ class SVCB extends \NetDNS2\RR
 
             while($offset < $limit)
             {
+                //
+                // each SvcParam starts with a 2 octet key and a 2 octet value length
+                //
+                if (($offset + 4) > $limit)
+                {
+                    return false;
+                }
+
                 $val = unpack('nx/ny', $this->rdata, intval($offset));
                 if ($val === false)
                 {
@@ -303,6 +427,14 @@ class SVCB extends \NetDNS2\RR
 
                 list('x' => $key, 'y' => $size) = (array)$val;
                 $offset += 4;
+
+                //
+                // the value has to fit inside what is left of the rdata; a longer declared length is a malformed record
+                //
+                if (($offset + $size) > $limit)
+                {
+                    return false;
+                }
 
                 //
                 // figure out the sevice param key
@@ -362,10 +494,66 @@ class SVCB extends \NetDNS2\RR
                     break;
 
                     //
+                    // a flag whose value MUST be empty
+                    //
+                    case self::SVCB_PARAM_PVD:
+                    {
+                        if ($size != 0)
+                        {
+                            return false;
+                        }
+
+                        $this->svc_params[self::service_id_to_name($key)] = true;
+                    }
+                    break;
+
+                    //
+                    // RFC 9953: path segments, each preceded by a 1 octet length, exactly filling the value; a value with an
+                    // empty segment has no text form, so it is kept in the generic keyNNNNN form
+                    //
+                    case self::SVCB_PARAM_DOCPATH:
+                    {
+                        $value    = substr($this->rdata, intval($offset), $size);
+                        $segments = [];
+                        $generic  = false;
+
+                        for($i=0; $i<$size; )
+                        {
+                            $len = ord($value[$i]);
+
+                            if (($i + 1 + $len) > $size)
+                            {
+                                return false;
+                            }
+                            if ($len == 0)
+                            {
+                                $generic = true;
+                            }
+
+                            $segments[] = substr($value, $i + 1, $len);
+                            $i += 1 + $len;
+                        }
+
+                        if ($generic == true)
+                        {
+                            $this->svc_params['key' . $key] = $value;
+                        } else
+                        {
+                            $this->svc_params[self::service_id_to_name($key)] = $segments;
+                        }
+                    }
+                    break;
+
+                    //
                     // a single 2 octect decimal value between 0 and 65535
                     //
                     case self::SVCB_PARAM_PORT:
                     {
+                        if ($size != 2)
+                        {
+                            return false;
+                        }
+
                         $value = unpack('n', substr($this->rdata, intval($offset), $size));
                         if ($value !== false)
                         {
@@ -379,6 +567,14 @@ class SVCB extends \NetDNS2\RR
                     //
                     case self::SVCB_PARAM_IPV4HINT:
                     {
+                        //
+                        // one or more whole 4 octet addresses (RFC 9460 section 7.3)
+                        //
+                        if ( ($size == 0) || (($size % 4) != 0) )
+                        {
+                            return false;
+                        }
+
                         $this->svc_params['ipv4hint'] = [];
 
                         //
@@ -413,6 +609,14 @@ class SVCB extends \NetDNS2\RR
                     //
                     case self::SVCB_PARAM_IPV6HINT:
                     {
+                        //
+                        // one or more whole 16 octet addresses (RFC 9460 section 7.3)
+                        //
+                        if ( ($size == 0) || (($size % 16) != 0) )
+                        {
+                            return false;
+                        }
+
                         $this->svc_params['ipv6hint'] = [];
 
                         //
@@ -464,20 +668,9 @@ class SVCB extends \NetDNS2\RR
                     default:
                     {
                         //
-                        // private key range
+                        // any other key is kept as received, in the generic keyNNNNN form (RFC 9460 section 2.1)
                         //
-                        if ( ($key >= 65280) && ($key <= 65534) )
-                        {
-                            $value = substr($this->rdata, intval($offset), $size);
-                            if (strlen($value) > 0)
-                            {
-                                $this->svc_params[self::service_id_to_name($key)] = $value;
-                            }
-
-                        } else
-                        {
-                            throw new \NetDNS2\Exception(sprintf('unsupported SVCB param key: %s', $key), \NetDNS2\ENUM\Error::INT_PARSE_ERROR);
-                        }
+                        $this->svc_params[self::service_id_to_name($key)] = substr($this->rdata, intval($offset), $size);
                     }
                 }
 
@@ -510,7 +703,7 @@ class SVCB extends \NetDNS2\RR
 
         foreach($this->svc_params as $service => $values)
         {
-            switch(self::service_name_to_id($service))
+            switch(self::service_case($service))
             {
                 case self::SVCB_PARAM_MANDATORY:
                 {
@@ -541,11 +734,29 @@ class SVCB extends \NetDNS2\RR
                 break;
                 case self::SVCB_PARAM_NO_DEFAULT_ALPN:
                 case self::SVCB_PARAM_OHTTP:
+                case self::SVCB_PARAM_PVD:
                 {
                     if ($values == true)
                     {
                         $data .= pack('nn', self::service_name_to_id($service), 0);
                     }
+                }
+                break;
+                case self::SVCB_PARAM_DOCPATH:
+                {
+                    $segments = '';
+
+                    foreach($values as $segment)
+                    {
+                        if ( (strlen($segment) == 0) || (strlen($segment) > 255) )
+                        {
+                            throw new \NetDNS2\Exception('a docpath segment must be 1 to 255 octets.', \NetDNS2\ENUM\Error::INT_PARSE_ERROR);
+                        }
+
+                        $segments .= pack('C', strlen($segment)) . $segment;
+                    }
+
+                    $data .= pack('nn', self::SVCB_PARAM_DOCPATH, strlen($segments)) . $segments;
                 }
                 break;
                 case self::SVCB_PARAM_PORT:
@@ -603,15 +814,10 @@ class SVCB extends \NetDNS2\RR
                 break;
                 default:
                 {
-                    $key = self::service_name_to_id($service);
-
-                    if ( ($key >= 65280) && ($key <= 65534) )
-                    {
-                        $data .= pack('nna*', $key, strlen($values), $values);
-                    } else
-                    {
-                        throw new \NetDNS2\Exception(sprintf('unsupported SVCB param key: %s', $key), \NetDNS2\ENUM\Error::INT_PARSE_ERROR);
-                    }
+                    //
+                    // a key in the generic keyNNNNN form carries its value as it is
+                    //
+                    $data .= pack('nn', self::service_name_to_id($service), strlen($values)) . $values;
                 }
                 break;
             }

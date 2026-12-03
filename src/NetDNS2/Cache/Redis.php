@@ -50,9 +50,13 @@ final class Redis extends \NetDNS2\Cache
             $this->m_cache = @new \Redis($this->m_options);
 
             //
-            // make sure we use the php serializer so we can push objects in directly
+            // we deliberately do NOT enable Redis::SERIALIZER_PHP here: that makes the
+            // extension call unserialize() internally with no class restriction, so a
+            // poisoned/shared/MITM'd cache value could trigger PHP object injection. we
+            // store an explicit serialize() string instead and decode it on get() with a
+            // restricted allowed_classes list (see get()).
             //
-            $this->m_cache->setOption(\Redis::OPT_SERIALIZER, \Redis::SERIALIZER_PHP);
+            $this->m_cache->setOption(\Redis::OPT_SERIALIZER, \Redis::SERIALIZER_NONE);
 
         } catch(\RedisException $e)
         {
@@ -68,9 +72,17 @@ final class Redis extends \NetDNS2\Cache
         try
         {
             $res = $this->m_cache->get($_key);
-            if ($res !== false)
+            if (is_string($res) == true)
             {
-                return $res;
+                //
+                // decode with a restricted class allow-list so a malicious cache value
+                // cannot instantiate arbitrary objects (PHP object injection)
+                //
+                $obj = @unserialize($res, [ 'allowed_classes' => \NetDNS2\Cache::allowedCacheClasses() ]);
+                if ($obj instanceof \NetDNS2\Packet\Response)
+                {
+                    return $obj;
+                }
             }
 
         } catch(\RedisException $e)
@@ -90,9 +102,19 @@ final class Redis extends \NetDNS2\Cache
         // find the TTL
         //
         $ttl = $this->calculate_ttl($_data);
+
+        //
+        // a TTL of zero (or less) means "do not cache" per RFC; skip it. this also avoids
+        // Redis rejecting an 'ex' => 0 expiry.
+        //
+        if ($ttl <= 0)
+        {
+            return;
+        }
+
         try
         {
-            $this->m_cache->set($_key, $_data, [ 'ex' => $ttl ]);
+            $this->m_cache->set($_key, serialize($_data), [ 'ex' => $ttl ]);
 
         } catch(\RedisException $e)
         {
