@@ -16,8 +16,15 @@ jobs:
     - name: Git Checkout
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
+    #
+    # the composer step builds its own PHP image; it defaults to php:latest, and the official images no longer build
+    # mbstring in from PHP 8.6 on, which PHPUnit requires. name the version and the extension.
+    #
     - name: PHP Composer
       uses: php-actions/composer@8a65f0d3c6a1d17ca4800491a40b5756a4c164f3  # v6.1.2
+      with:
+        php_version: 8.1
+        php_extensions: mbstring
 
     - name: PHPStan Static Analysis
       uses: php-actions/phpstan@d8f8887acaac249b05ac11909c4cdbb018f52211  # v3.0.3
@@ -42,6 +49,9 @@ jobs:
 
     - name: PHP Composer
       uses: php-actions/composer@8a65f0d3c6a1d17ca4800491a40b5756a4c164f3  # v6.1.2
+      with:
+        php_version: ${{ matrix.php_version }}
+        php_extensions: mbstring
 
     - name: PHPUnit Tests
       uses: php-actions/phpunit@8b81f7e713aba7ca15632bad78c56635ff327104  # v3.0.3
@@ -49,6 +59,6 @@ jobs:
         version: 10.5
         configuration: tests/phpunit.xml
         php_version: ${{ matrix.php_version }}
-        php_extensions: hash openssl shmop intl sodium
+        php_extensions: hash openssl shmop intl sodium mbstring
         test_suffix: .php
         args: --exclude-group network
