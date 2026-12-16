@@ -276,6 +276,9 @@ final class BitMap
 
         $output = '';
 
+        // RFC 4034 section 4.1.2 requires windows in increasing numerical order.
+        ksort($bm, SORT_NUMERIC);
+
         foreach($bm as $window => $bitdata)
         {
             /** @phpstan-var array{length:int, bits: array<int, true>} $bitdata */
