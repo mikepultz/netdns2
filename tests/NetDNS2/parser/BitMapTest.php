@@ -119,4 +119,15 @@ class BitMapTest extends \PHPUnit\Framework\TestCase
 
         $this->assertEqualsCanonicalizing($input, $result, 'BitMapTest: multi-window round-trip failed');
     }
+
+    /**
+     * RFC 4034 section 4.1.2 requires increasing window numbers on the wire.
+     */
+    public function testWindowOrder(): void
+    {
+        $expected = '000400000008010140';
+
+        $this->assertSame($expected, bin2hex(\NetDNS2\BitMap::arrayToBitMap(['AAAA', 'CAA'])));
+        $this->assertSame($expected, bin2hex(\NetDNS2\BitMap::arrayToBitMap(['CAA', 'AAAA'])));
+    }
 }
